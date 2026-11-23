@@ -1,0 +1,210 @@
+import asyncio
+import re
+from datetime import datetime, timezone
+from typing import Optional, Tuple
+from zoneinfo import ZoneInfo
+import httpx
+from dateutil import parser as date_parser
+
+from ..models.docker_hub import DockerHubTagMetadata
+from ..core.config import get_settings
+
+
+def parse_image_string(image_str: str) -> Tuple[str, str, str]:
+    """
+    Parses a Docker image string into (namespace, repository, tag).
+    Examples:
+      'ubuntu' -> ('library', 'ubuntu', 'latest')
+      'ubuntu:22.04' -> ('library', 'ubuntu', '22.04')
+      'ipfs/go-ipfs:v0.12.0' -> ('ipfs', 'go-ipfs', 'v0.12.0')
+      'myregistry.com/user/app:1.0' -> ('user', 'app', '1.0')
+    """
+    cleaned = image_str.strip().strip("'\"")
+    # Strip potential registry host if present (e.g., docker.io/library/ubuntu -> library/ubuntu)
+    parts = cleaned.split('/')
+    if len(parts) > 2 and ('.' in parts[0] or ':' in parts[0] or parts[0] == 'localhost'):
+        cleaned = '/'.join(parts[1:])
+
+    # Split tag
+    if ':' in cleaned:
+        image_part, tag = cleaned.rsplit(':', 1)
+    else:
+        image_part = cleaned
+        tag = 'latest'
+
+    # Split namespace/repo
+    if '/' in image_part:
+        subparts = image_part.split('/')
+        namespace = subparts[0]
+        repo = '/'.join(subparts[1:])
+    else:
+        namespace = 'library'
+        repo = image_part
+
+    return namespace.strip(), repo.strip(), tag.strip()
+
+
+def calculate_lateness(
+    last_pushed_str: Optional[str],
+    deadline_str: Optional[str],
+    display_tz: str = "Asia/Kolkata"
+) -> Tuple[Optional[bool], Optional[float]]:
+    """
+    Computes whether the submission was pushed after deadline, and by how many minutes.
+    """
+    if not last_pushed_str or not deadline_str:
+        return None, None
+
+    try:
+        # Parse Docker Hub UTC timestamp
+        pushed_dt = date_parser.isoparse(last_pushed_str)
+        if pushed_dt.tzinfo is None:
+            pushed_dt = pushed_dt.replace(tzinfo=timezone.utc)
+        else:
+            pushed_dt = pushed_dt.astimezone(timezone.utc)
+
+        # Parse deadline
+        deadline_dt = date_parser.parse(deadline_str)
+        if deadline_dt.tzinfo is None:
+            try:
+                local_tz = ZoneInfo(display_tz)
+                deadline_dt = deadline_dt.replace(tzinfo=local_tz)
+            except Exception:
+                deadline_dt = deadline_dt.replace(tzinfo=timezone.utc)
+        deadline_dt = deadline_dt.astimezone(timezone.utc)
+
+        delta = (pushed_dt - deadline_dt).total_seconds()
+        if delta > 0:
+            return True, round(delta / 60.0, 2)
+        else:
+            return False, 0.0
+    except Exception:
+        return None, None
+
+
+class DockerHubClient:
+    """
+    Asynchronous Docker Hub v2 API client with concurrency control and backoff retries.
+    """
+
+    def __init__(self, semaphore_limit: Optional[int] = None, client: Optional[httpx.AsyncClient] = None):
+        settings = get_settings()
+        limit = semaphore_limit or settings.DOCKER_HUB_RATE_LIMIT_SEMAPHORE
+        self.semaphore = asyncio.Semaphore(limit)
+        self.client = client
+        self.display_tz = settings.DISPLAY_TZ
+
+    async def get_tag_metadata(
+        self,
+        image_str: str,
+        deadline: Optional[str] = None
+    ) -> DockerHubTagMetadata:
+        namespace, repo, tag = parse_image_string(image_str)
+        url = f"https://hub.docker.com/v2/repositories/{namespace}/{repo}/tags/{tag}"
+
+        async with self.semaphore:
+            # If client was injected (e.g. In unit tests), use it; otherwise create temporary client
+            if self.client:
+                return await self._fetch_tag(self.client, namespace, repo, tag, url, deadline)
+            else:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    return await self._fetch_tag(client, namespace, repo, tag, url, deadline)
+
+    async def _fetch_tag(
+        self,
+        client: httpx.AsyncClient,
+        namespace: str,
+        repo: str,
+        tag: str,
+        url: str,
+        deadline: Optional[str]
+    ) -> DockerHubTagMetadata:
+        max_retries = 3
+        backoff = 1.0
+
+        for attempt in range(max_retries):
+            try:
+                response = await client.get(url)
+                if response.status_code == 200:
+                    data = response.json()
+                    last_pushed = data.get("last_updated") or data.get("tag_last_pushed")
+                    
+                    # Extract digest and size
+                    digest = data.get("digest")
+                    size = data.get("full_size")
+                    images = data.get("images") or []
+                    if images and isinstance(images, list):
+                        if not digest:
+                            digest = images[0].get("digest")
+                        if not last_pushed:
+                            last_pushed = images[0].get("last_pushed")
+                        if not size:
+                            size = images[0].get("size")
+
+                    is_late, lateness_mins = calculate_lateness(last_pushed, deadline, self.display_tz)
+
+                    return DockerHubTagMetadata(
+                        namespace=namespace,
+                        repository=repo,
+                        tag=tag,
+                        exists=True,
+                        digest=digest,
+                        size_bytes=size,
+                        last_pushed=last_pushed,
+                        is_late=is_late,
+                        lateness_minutes=lateness_mins,
+                        error=None
+                    )
+
+                elif response.status_code == 404:
+                    return DockerHubTagMetadata(
+                        namespace=namespace,
+                        repository=repo,
+                        tag=tag,
+                        exists=False,
+                        error="Image tag or repository not found on Docker Hub (404)"
+                    )
+
+                elif response.status_code == 429:
+                    # Rate limited: wait and retry
+                    if attempt < max_retries - 1:
+                        await asyncio.sleep(backoff)
+                        backoff *= 2.0
+                        continue
+                    else:
+                        return DockerHubTagMetadata(
+                            namespace=namespace,
+                            repository=repo,
+                            tag=tag,
+                            exists=False,
+                            error="Docker Hub rate limit exceeded (429)"
+                        )
+                else:
+                    return DockerHubTagMetadata(
+                        namespace=namespace,
+                        repository=repo,
+                        tag=tag,
+                        exists=False,
+                        error=f"Docker Hub API returned status {response.status_code}"
+                    )
+
+            except Exception as exc:
+                if attempt < max_retries - 1:
+                    await asyncio.sleep(backoff)
+                    backoff *= 2.0
+                    continue
+                return DockerHubTagMetadata(
+                    namespace=namespace,
+                    repository=repo,
+                    tag=tag,
+                    exists=False,
+                    error=f"Network error querying Docker Hub: {str(exc)}"
+                )
+
+        return DockerHubTagMetadata(
+            namespace=namespace,
+            repository=repo,
+            tag=tag,
+            exists=False,
+            error="Failed to query Docker Hub after retries"
+        )

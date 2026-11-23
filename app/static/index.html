@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Unified Docker Auto-Grader & Submission Evaluator</title>
+    <link rel="stylesheet" href="css/style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+</head>
+<body>
+    <!-- Top Header -->
+    <header class="navbar">
+        <div class="nav-brand">
+            <div class="logo-icon">🐳</div>
+            <div>
+                <h1>Docker Auto-Grader</h1>
+                <p class="subtitle">Unified Submission Evaluator & Dynamic Test Harness</p>
+            </div>
+        </div>
+        <div class="nav-actions">
+            <span class="status-indicator" id="system-status"><span class="dot online"></span> System Online</span>
+            <a href="/api/roster/template/download" class="btn-outline btn-sm">📥 Sample Roster Template</a>
+        </div>
+    </header>
+
+    <main class="container">
+        <!-- Top Intake & Setup Section -->
+        <section class="grid-two-col">
+            <!-- Left Card: Intake Module -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>1. Class Roster & Submissions</h2>
+                    <div class="tab-toggle">
+                        <button class="tab-btn active" id="tab-roster-btn" onclick="switchIntakeTab('roster')">Excel Roster</button>
+                        <button class="tab-btn" id="tab-manual-btn" onclick="switchIntakeTab('manual')">Direct Images</button>
+                    </div>
+                </div>
+
+                <!-- Excel Drag-and-Drop Pane -->
+                <div id="pane-roster" class="tab-pane active">
+                    <div class="dropzone" id="dropzone" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event)">
+                        <div class="drop-content">
+                            <div class="drop-icon">📊</div>
+                            <p class="drop-title">Drag & drop your class roster <code>.xlsx</code> here</p>
+                            <p class="drop-desc">Strict memory parsing & formula-injection defense. Maximum 2MB / 500 students.</p>
+                            <input type="file" id="file-input" accept=".xlsx" style="display:none;" onchange="handleFileSelect(event)">
+                            <button type="button" class="btn-secondary" onclick="document.getElementById('file-input').click()">Browse Files</button>
+                        </div>
+                    </div>
+                    <div id="roster-meta" class="file-info-badge hidden">
+                        <span class="badge-icon">📄</span>
+                        <div class="badge-details">
+                            <strong id="meta-filename">roster.xlsx</strong>
+                            <span id="meta-count">0 students loaded</span>
+                        </div>
+                        <button class="btn-icon" onclick="clearRoster()" title="Remove file">✕</button>
+                    </div>
+                </div>
+
+                <!-- Manual Input Fallback Pane -->
+                <div id="pane-manual" class="tab-pane">
+                    <label for="manual-images" class="field-label">Docker Images (One repository:tag per line):</label>
+                    <textarea id="manual-images" class="textarea-box" rows="5" placeholder="ipfs/go-ipfs:v0.12.0&#10;postgres:15-alpine&#10;user/my-webscraper:latest"></textarea>
+                    <p class="field-hint">Supports official library repositories (e.g. <code>ubuntu</code>) and custom user tags.</p>
+                </div>
+            </div>
+
+            <!-- Right Card: Assignment Config -->
+            <div class="card">
+                <div class="card-header">
+                    <h2>2. Assignment & Pipeline Config</h2>
+                </div>
+                <form id="eval-form" onsubmit="event.preventDefault();">
+                    <div class="form-group">
+                        <label for="assignment-type" class="field-label">Assignment Module:</label>
+                        <select id="assignment-type" class="select-box">
+                            <option value="ipfs">IPFS Distributed Storage Node</option>
+                            <option value="dbconnector">Multi-Tier Database Connector</option>
+                            <option value="webscraper">Asynchronous Web Scraper</option>
+                            <option value="midterm">Midterm Container Practical</option>
+                            <option value="endsem">Endsem Comprehensive Exam</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="deadline-input" class="field-label">Submission Deadline (Local Timezone):</label>
+                        <input type="datetime-local" id="deadline-input" class="input-box">
+                        <p class="field-hint">Compares against Docker Hub cryptographic last_pushed timestamps.</p>
+                    </div>
+
+                    <div class="form-group checkbox-group">
+                        <label class="custom-checkbox">
+                            <input type="checkbox" id="run-container-tests" checked>
+                            <span class="checkmark"></span>
+                            <span class="checkbox-label">
+                                <strong>Stage 2: Execute Sandboxed Dynamic Tests</strong>
+                                <small>Pulls images & evaluates container execution with resource quotas.</small>
+                            </span>
+                        </label>
+                    </div>
+
+                    <div class="btn-group">
+                        <button type="button" class="btn-primary" id="btn-start-full" onclick="startEvaluation(true)">
+                            🚀 Run Full Evaluation (Stage 1 + 2)
+                        </button>
+                        <button type="button" class="btn-secondary" id="btn-start-preflight" onclick="startEvaluation(false)">
+                            ⚡ Pre-Flight Check Only (Stage 1)
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </section>
+
+        <!-- Live Progress & KPI Dashboard -->
+        <section class="card progress-section" id="progress-card">
+            <div class="progress-header">
+                <div>
+                    <h3 id="job-title">Evaluation Pipeline</h3>
+                    <p class="subtitle" id="job-desc">Ready to evaluate submissions</p>
+                </div>
+                <div class="progress-actions">
+                    <span id="job-status-pill" class="pill pill-idle">IDLE</span>
+                    <button id="btn-export-excel" class="btn-success" onclick="downloadReport()" disabled>
+                        📊 Download Excel Report (.xlsx)
+                    </button>
+                </div>
+            </div>
+
+            <!-- Progress Bar -->
+            <div class="progress-bar-container">
+                <div class="progress-bar-fill" id="progress-bar-fill" style="width: 0%;"></div>
+            </div>
+            <div class="progress-counts">
+                <span id="progress-text">0 / 0 completed (0%)</span>
+                <span id="elapsed-time">Elapsed: 00:00</span>
+            </div>
+
+            <!-- KPI Tiles -->
+            <div class="kpi-grid">
+                <div class="kpi-tile">
+                    <div class="kpi-num" id="kpi-total">0</div>
+                    <div class="kpi-lbl">Total Students</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-num color-pass" id="kpi-valid">0</div>
+                    <div class="kpi-lbl">Valid Hub Images</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-num color-late" id="kpi-late">0</div>
+                    <div class="kpi-lbl">Late Submissions</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-num color-pass" id="kpi-passed">0</div>
+                    <div class="kpi-lbl">Tests Passed</div>
+                </div>
+                <div class="kpi-tile">
+                    <div class="kpi-num color-fail" id="kpi-failed">0</div>
+                    <div class="kpi-lbl">Tests Failed</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Evaluation Results Matrix -->
+        <section class="card">
+            <div class="table-toolbar">
+                <div class="search-wrap">
+                    <input type="text" id="table-search" placeholder="Search by roll number, name, or image..." oninput="filterResults()">
+                </div>
+                <div class="filter-wrap">
+                    <select id="status-filter" onchange="filterResults()">
+                        <option value="ALL">All Verdicts</option>
+                        <option value="PASS">PASS / LATE_PASS</option>
+                        <option value="FAIL">FAIL</option>
+                        <option value="LATE">LATE</option>
+                        <option value="PULL_FAILED">PULL_FAILED</option>
+                        <option value="INVALID_IMAGE">INVALID_IMAGE</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="table-responsive">
+                <table class="data-table" id="results-table">
+                    <thead>
+                        <tr>
+                            <th>Roll Number</th>
+                            <th>Student Name</th>
+                            <th>Docker Image</th>
+                            <th>Hub Status</th>
+                            <th>Lateness</th>
+                            <th>Verdict</th>
+                            <th>Score</th>
+                            <th>Diagnostics</th>
+                        </tr>
+                    </thead>
+                    <tbody id="results-tbody">
+                        <tr class="empty-row">
+                            <td colspan="8">No submissions evaluated yet. Upload a roster or paste images to begin.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <!-- Diagnostics Log Modal -->
+    <div class="modal-overlay" id="log-modal" onclick="closeLogModal(event)">
+        <div class="modal-dialog" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <div>
+                    <h3 id="modal-title">Container Diagnostics & Execution Logs</h3>
+                    <p class="subtitle" id="modal-subtitle">Roll Number: -</p>
+                </div>
+                <button class="modal-close" onclick="closeLogModal()">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="modal-section">
+                    <h4>Test Assertions</h4>
+                    <div id="modal-assertions" class="assertions-list">
+                        <!-- Dynamic Assertions -->
+                    </div>
+                </div>
+                <div class="modal-section">
+                    <h4>Standard Output / Daemon Logs</h4>
+                    <pre class="terminal-view" id="modal-stdout">No logs recorded.</pre>
+                </div>
+                <div class="modal-section" id="modal-stderr-section">
+                    <h4>Standard Error / Diagnostics</h4>
+                    <pre class="terminal-view terminal-err" id="modal-stderr">No error reported.</pre>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn-secondary" onclick="closeLogModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/app.js"></script>
+</body>
+</html>
