@@ -17,6 +17,7 @@ ENV/
 logs/
 *.log
 
-# OS generated files
+# OS & Office generated files
 .DS_Store
 Thumbs.db
+~$*.xlsx

@@ -18,7 +18,13 @@ NAME_ALIASES = {
 
 IMAGE_ALIASES = {
     'image', 'docker_image', 'repo', 'image_name',
-    'docker_repo', 'repository', 'submitted_image', 'docker'
+    'docker_repo', 'repository', 'submitted_image', 'docker_img', 'submitted_repo'
+}
+
+USERNAME_ALIASES = {
+    'docker_username', 'username', 'docker_user', 'docker_profile',
+    'docker_id', 'profile', 'hub_username', 'docker_handle', 'handle',
+    'docker_account', 'user_name', 'docker_user_name'
 }
 
 
@@ -81,15 +87,17 @@ def parse_roster_file(upload_bytes: bytes, filename: str) -> List[Student]:
                 cur_map['name'] = col_i
             elif norm in IMAGE_ALIASES:
                 cur_map['image'] = col_i
+            elif norm in USERNAME_ALIASES:
+                cur_map['username'] = col_i
 
-        if 'roll' in cur_map and 'image' in cur_map:
+        if 'roll' in cur_map and ('image' in cur_map or 'username' in cur_map):
             header_idx = idx
             col_map = cur_map
             break
 
     if header_idx == -1:
         raise RosterValidationError(
-            "Could not detect required columns. Please provide columns for Roll Number and Docker Image."
+            "Could not detect required columns. Please provide columns for Roll Number and Docker Image (or Docker Username)."
         )
 
     students: List[Student] = []
@@ -100,18 +108,28 @@ def parse_roster_file(upload_bytes: bytes, filename: str) -> List[Student]:
             continue
 
         roll_val = row[col_map['roll']] if col_map['roll'] < len(row) else None
-        image_val = row[col_map['image']] if col_map['image'] < len(row) else None
-        name_val = row[col_map.get('name')] if 'name' in col_map and col_map['name'] < len(row) else None
+        image_val = row[col_map['image']] if ('image' in col_map and col_map['image'] < len(row)) else None
+        username_val = row[col_map['username']] if ('username' in col_map and col_map['username'] < len(row)) else None
+        name_val = row[col_map.get('name')] if ('name' in col_map and col_map['name'] < len(row)) else None
 
-        if not roll_val or not image_val:
+        if not roll_val:
             continue
 
         roll_str = str(roll_val).strip()
-        image_str = str(image_val).strip()
-        name_str = str(name_val).strip() if name_val is not None else None
-
-        if not roll_str or not image_str:
+        if not roll_str:
             continue
+
+        image_str = str(image_val).strip() if image_val is not None and str(image_val).strip() else None
+        username_str = str(username_val).strip() if username_val is not None and str(username_val).strip() else None
+
+        # If user only specified username, or image without slash
+        if not image_str and not username_str:
+            continue
+
+        if image_str and not username_str and '/' not in image_str:
+            username_str = image_str
+
+        name_str = str(name_val).strip() if name_val is not None else None
 
         if roll_str in seen_rolls:
             continue
@@ -120,7 +138,8 @@ def parse_roster_file(upload_bytes: bytes, filename: str) -> List[Student]:
         students.append(Student(
             roll_number=roll_str,
             name=name_str,
-            image_name=image_str
+            image_name=image_str,
+            docker_username=username_str
         ))
 
         if len(students) >= settings.MAX_STUDENTS:

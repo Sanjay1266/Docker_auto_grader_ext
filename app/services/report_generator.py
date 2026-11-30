@@ -176,10 +176,16 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         test_status = test.status if test else "SKIPPED"
         exit_code_str = str(test.exit_code) if test and test.exit_code is not None else "-"
 
+        image_display = res.image_name
+        if not image_display and res.docker_username:
+            image_display = f"{res.docker_username} (unresolved)"
+        elif not image_display:
+            image_display = "N/A"
+
         row_values = [
             res.roll_number,
             res.name or "N/A",
-            res.image_name,
+            image_display,
             tag_str,
             digest_str,
             last_pushed,

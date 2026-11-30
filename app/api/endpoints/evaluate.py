@@ -47,12 +47,14 @@ async def start_evaluation(req: EvaluateRequest):
         students=students,
         deadline=req.deadline,
         run_container_tests=req.run_container_tests,
-        roster_id=req.roster_id
+        roster_id=req.roster_id,
+        repo_pattern=req.repo_pattern
     )
     return {
         "job_id": job_id,
         "status": "RUNNING",
         "assignment_type": req.assignment_type,
+        "repo_pattern": req.repo_pattern,
         "total_submissions": len(students),
         "message": "Evaluation job started successfully."
     }
@@ -67,12 +69,14 @@ async def validate_only(req: EvaluateRequest):
         students=students,
         deadline=req.deadline,
         run_container_tests=False,
-        roster_id=req.roster_id
+        roster_id=req.roster_id,
+        repo_pattern=req.repo_pattern
     )
     return {
         "job_id": job_id,
         "status": "RUNNING",
         "assignment_type": req.assignment_type,
+        "repo_pattern": req.repo_pattern,
         "total_submissions": len(students),
         "message": "Stage 1 Docker Hub pre-flight check started successfully."
     }

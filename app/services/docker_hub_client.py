@@ -10,6 +10,15 @@ from ..models.docker_hub import DockerHubTagMetadata
 from ..core.config import get_settings
 
 
+ASSIGNMENT_KEYWORDS = {
+    "ipfs": ["ipfs"],
+    "webscraper": ["scraper", "scrapper", "scrape", "scrap"],
+    "dbconnector": ["db-conn", "dbconn", "db_conn", "db-connector", "database", "db"],
+    "midterm": ["midterm", "mt-", "mt_", "mid-term", "mt-webauth"],
+    "endsem": ["endsem", "es-", "es_", "end-sem", "es_di", "es-di"],
+}
+
+
 def parse_image_string(image_str: str) -> Tuple[str, str, str]:
     """
     Parses a Docker image string into (namespace, repository, tag).
@@ -208,3 +217,89 @@ class DockerHubClient:
             exists=False,
             error="Failed to query Docker Hub after retries"
         )
+
+    async def find_image_for_assignment(
+        self,
+        username: str,
+        assignment_type: str,
+        custom_pattern: Optional[str] = None
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """
+        Queries Docker Hub for all repositories under `username`, and finds the one
+        matching `assignment_type` (or `custom_pattern`).
+        Returns (resolved_image_str, error_message).
+        """
+        clean_user = username.strip().strip("'\"/")
+        if not clean_user:
+            return None, "Empty username"
+
+        url = f"https://hub.docker.com/v2/repositories/{clean_user}/?page_size=100"
+
+        async with self.semaphore:
+            if self.client:
+                return await self._query_user_repos(self.client, clean_user, url, assignment_type, custom_pattern)
+            else:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    return await self._query_user_repos(client, clean_user, url, assignment_type, custom_pattern)
+
+    async def _query_user_repos(
+        self,
+        client: httpx.AsyncClient,
+        username: str,
+        url: str,
+        assignment_type: str,
+        custom_pattern: Optional[str]
+    ) -> Tuple[Optional[str], Optional[str]]:
+        try:
+            resp = await client.get(url)
+            if resp.status_code == 404:
+                return None, f"Docker Hub user '{username}' not found (404)"
+            if resp.status_code != 200:
+                return None, f"Docker Hub API returned status {resp.status_code} for user '{username}'"
+
+            data = resp.json()
+            repos = data.get("results", [])
+            if not repos:
+                return None, f"No public repositories found for user '{username}'"
+
+            keywords = []
+            if custom_pattern and custom_pattern.strip():
+                keywords.append(custom_pattern.strip().lower())
+
+            assign_norm = assignment_type.lower().strip()
+            preset_keywords = ASSIGNMENT_KEYWORDS.get(assign_norm, [assign_norm])
+            for kw in preset_keywords:
+                if kw not in keywords:
+                    keywords.append(kw)
+
+            candidates = []
+            for r in repos:
+                repo_name = r.get("name", "")
+                r_lower = repo_name.lower()
+                last_updated = r.get("last_updated") or ""
+
+                score = 0
+                for kw in keywords:
+                    is_custom = custom_pattern and kw == custom_pattern.strip().lower()
+                    bonus = 50 if is_custom else 0
+
+                    if r_lower == kw:
+                        score = max(score, 100 + bonus)
+                    elif r_lower.startswith(kw) or r_lower.endswith(kw):
+                        score = max(score, 70 + bonus)
+                    elif kw in r_lower:
+                        score = max(score, 40 + bonus)
+
+                if score > 0:
+                    candidates.append((score, last_updated, repo_name))
+
+            if not candidates:
+                available = [r.get("name") for r in repos[:6]]
+                return None, f"No repository matching '{assignment_type}' found for user '{username}'. (Available: {available})"
+
+            candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+            chosen_repo = candidates[0][2]
+            return f"{username}/{chosen_repo}:latest", None
+
+        except Exception as e:
+            return None, f"Error fetching repos for '{username}': {str(e)}"

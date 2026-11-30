@@ -94,3 +94,46 @@ async def test_docker_hub_client_429_rate_limit_retry():
 
         assert call_count == 2
         assert meta.exists is True
+
+
+@pytest.mark.asyncio
+async def test_find_image_for_assignment():
+    async def mock_handler(request: httpx.Request):
+        data = {
+            "results": [
+                {"name": "firstdockerimage", "last_updated": "2026-10-01T10:00:00Z"},
+                {"name": "web-scrape-dockerimage", "last_updated": "2026-10-15T12:00:00Z"},
+                {"name": "ipfs-dockerimage", "last_updated": "2026-10-20T14:00:00Z"},
+                {"name": "mt-webauth", "last_updated": "2026-11-01T09:00:00Z"},
+            ]
+        }
+        return httpx.Response(200, json=data)
+
+    transport = httpx.MockTransport(mock_handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        hub_client = DockerHubClient(client=client)
+
+        # Test IPFS match
+        img, err = await hub_client.find_image_for_assignment("testuser", "ipfs")
+        assert img == "testuser/ipfs-dockerimage:latest"
+        assert err is None
+
+        # Test WebScraper match
+        img, err = await hub_client.find_image_for_assignment("testuser", "webscraper")
+        assert img == "testuser/web-scrape-dockerimage:latest"
+        assert err is None
+
+        # Test Midterm match
+        img, err = await hub_client.find_image_for_assignment("testuser", "midterm")
+        assert img == "testuser/mt-webauth:latest"
+        assert err is None
+
+        # Test custom pattern
+        img, err = await hub_client.find_image_for_assignment("testuser", "generic", custom_pattern="firstdockerimage")
+        assert img == "testuser/firstdockerimage:latest"
+        assert err is None
+
+        # Test unmatched
+        img, err = await hub_client.find_image_for_assignment("testuser", "database")
+        assert img is None
+        assert "No repository matching" in err

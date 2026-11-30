@@ -71,3 +71,29 @@ def test_empty_workbook():
     with pytest.raises(RosterValidationError) as exc_info:
         parse_roster_file(buf.getvalue(), "empty.xlsx")
     assert "empty" in str(exc_info.value).lower()
+
+
+def test_parse_roster_with_docker_username_column():
+    headers = ["Roll No", "Name", "Docker Username"]
+    rows = [
+        ["CB.SC.U4CYS23001", "Akash Varunn D", "akashdvnn"],
+        ["CB.SC.U4CYS23002", "Anagha B Prasanth", "4n4gh4"]
+    ]
+    data = _create_test_xlsx(headers, rows)
+    students = parse_roster_file(data, "docker_profile.xlsx")
+
+    assert len(students) == 2
+    assert students[0].roll_number == "CB.SC.U4CYS23001"
+    assert students[0].docker_username == "akashdvnn"
+    assert students[0].image_name is None
+    assert students[1].docker_username == "4n4gh4"
+
+
+def test_parse_real_docker_profile_file():
+    import os
+    if os.path.exists("docker_profile.xlsx"):
+        with open("docker_profile.xlsx", "rb") as f:
+            content = f.read()
+        students = parse_roster_file(content, "docker_profile.xlsx")
+        assert len(students) >= 50
+        assert students[0].docker_username is not None

@@ -31,17 +31,20 @@ class TestResult(BaseModel):
 class StudentEvaluation(BaseModel):
     roll_number: str
     name: Optional[str] = None
-    image_name: str
+    image_name: Optional[str] = None
+    docker_username: Optional[str] = None
+    resolved_repo: Optional[str] = None
     hub_metadata: Optional[DockerHubTagMetadata] = None
     test_result: Optional[TestResult] = None
     final_score: float = 0.0
-    verdict: str = "PENDING"  # PASS, FAIL, LATE, INVALID_IMAGE, PULL_FAILED, PENDING, RUNNING
+    verdict: str = "PENDING"  # PASS, FAIL, LATE, INVALID_IMAGE, PULL_FAILED, NO_REPO_FOUND, PENDING, RUNNING
 
 
 class EvaluationJob(BaseModel):
     job_id: str
     roster_id: Optional[str] = None
     assignment_type: str
+    repo_pattern: Optional[str] = None
     status: str = "PENDING"  # PENDING, RUNNING, COMPLETED, FAILED
     total_students: int = 0
     processed_students: int = 0
@@ -55,5 +58,6 @@ class EvaluateRequest(BaseModel):
     roster_id: Optional[str] = None
     direct_images: Optional[List[str]] = None
     assignment_type: str = "ipfs"
+    repo_pattern: Optional[str] = None
     deadline: Optional[str] = None
     run_container_tests: bool = True

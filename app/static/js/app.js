@@ -166,11 +166,14 @@ function clearRoster() {
 // Start Evaluation
 async function startEvaluation(runContainerTests) {
     const assignmentType = document.getElementById('assignment-type').value;
+    const repoPatternInput = document.getElementById('repo-pattern-input');
+    const repoPattern = repoPatternInput ? repoPatternInput.value.trim() : '';
     const deadlineVal = document.getElementById('deadline-input').value;
     const deadline = deadlineVal ? deadlineVal : null;
 
     let payload = {
         assignment_type: assignmentType,
+        repo_pattern: repoPattern ? repoPattern : null,
         deadline: deadline,
         run_container_tests: runContainerTests
     };
@@ -316,7 +319,8 @@ function filterResults() {
         const matchesQuery = (
             r.roll_number.toLowerCase().includes(query) ||
             (r.name && r.name.toLowerCase().includes(query)) ||
-            r.image_name.toLowerCase().includes(query)
+            (r.image_name && r.image_name.toLowerCase().includes(query)) ||
+            (r.docker_username && r.docker_username.toLowerCase().includes(query))
         );
 
         if (!matchesQuery) return false;
@@ -327,6 +331,7 @@ function filterResults() {
         if (filter === 'LATE') return r.verdict.includes('LATE') || (r.hub_metadata && r.hub_metadata.is_late);
         if (filter === 'PULL_FAILED') return r.verdict === 'PULL_FAILED';
         if (filter === 'INVALID_IMAGE') return r.verdict === 'INVALID_IMAGE';
+        if (filter === 'NO_REPO_FOUND') return r.verdict === 'NO_REPO_FOUND';
         return true;
     });
 
@@ -344,6 +349,8 @@ function filterResults() {
             hubStatus = meta.exists
                 ? '<span class="pill pill-pass">FOUND</span>'
                 : '<span class="pill pill-fail">NOT FOUND</span>';
+        } else if (r.verdict === 'NO_REPO_FOUND') {
+            hubStatus = '<span class="pill pill-fail">NO REPO</span>';
         }
 
         let latenessBadge = '-';
@@ -356,15 +363,20 @@ function filterResults() {
         let verdictClass = 'pill-idle';
         if (r.verdict.includes('PASS')) verdictClass = 'pill-pass';
         else if (r.verdict.includes('LATE')) verdictClass = 'pill-late';
-        else if (r.verdict.includes('FAIL') || r.verdict.includes('INVALID') || r.verdict.includes('PULL_FAILED')) verdictClass = 'pill-fail';
+        else if (r.verdict.includes('FAIL') || r.verdict.includes('INVALID') || r.verdict.includes('PULL_FAILED') || r.verdict === 'NO_REPO_FOUND') verdictClass = 'pill-fail';
 
         const safeRoll = escapeHtml(r.roll_number);
+
+        let imageDisplay = r.image_name ? `<code>${escapeHtml(r.image_name)}</code>` : '<span style="color:#94A3B8; font-style:italic;">(Resolving from profile...)</span>';
+        if (r.docker_username) {
+            imageDisplay = `<div style="font-weight:600; color:#1E40AF; margin-bottom:2px;">@${escapeHtml(r.docker_username)}</div>${imageDisplay}`;
+        }
 
         return `
             <tr>
                 <td><strong>${safeRoll}</strong></td>
                 <td>${escapeHtml(r.name || 'N/A')}</td>
-                <td><code>${escapeHtml(r.image_name)}</code></td>
+                <td>${imageDisplay}</td>
                 <td>${hubStatus}</td>
                 <td>${latenessBadge}</td>
                 <td><span class="pill ${verdictClass}">${escapeHtml(r.verdict)}</span></td>

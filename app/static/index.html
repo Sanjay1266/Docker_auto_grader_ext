@@ -85,6 +85,12 @@
                     </div>
 
                     <div class="form-group">
+                        <label for="repo-pattern-input" class="field-label">Repository Keyword / Pattern (Optional):</label>
+                        <input type="text" id="repo-pattern-input" class="input-box" placeholder="Auto-detected (e.g. ipfs, scraper, mt-webauth)">
+                        <p class="field-hint">When using a profile roster, automatically resolves matching repo from student's Docker Hub.</p>
+                    </div>
+
+                    <div class="form-group">
                         <label for="deadline-input" class="field-label">Submission Deadline (Local Timezone):</label>
                         <input type="datetime-local" id="deadline-input" class="input-box">
                         <p class="field-hint">Compares against Docker Hub cryptographic last_pushed timestamps.</p>
@@ -176,6 +182,7 @@
                         <option value="LATE">LATE</option>
                         <option value="PULL_FAILED">PULL_FAILED</option>
                         <option value="INVALID_IMAGE">INVALID_IMAGE</option>
+                        <option value="NO_REPO_FOUND">NO_REPO_FOUND</option>
                     </select>
                 </div>
             </div>

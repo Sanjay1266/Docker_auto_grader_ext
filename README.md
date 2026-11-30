@@ -8,7 +8,9 @@ An enterprise-grade, automated grading and metadata discovery platform for Docke
 
 The application implements a **2-stage automated grading pipeline**:
 
-1. **Stage 1: Pre-Flight Docker Hub Discovery (Async API Crawler)**
+1. **Stage 1: Pre-Flight Docker Hub Discovery & Automated Profile Resolution (Async API Crawler)**
+   - **Dual Roster Format**: Supports rosters with direct image strings (e.g. `ipfs/go-ipfs:v0.12.0`) **AND profile rosters** containing student Docker Hub handles (e.g. `docker_profile.xlsx` with `Roll No`, `Name`, `Docker Username`).
+   - **Automated Repository Resolution**: For profile rosters, queries Docker Hub API to automatically discover the student's repository matching the chosen assignment (`ipfs`, `webscraper`, `dbconnector`, `midterm`, `endsem`) or custom keyword pattern.
    - Queries Docker Hub v2 API asynchronously under an `asyncio.Semaphore(5)` concurrency ceiling.
    - Validates repository and tag existence without pulling heavy images.
    - Extracts cryptographic layer digests, compressed image sizes, and `last_pushed` timestamps.

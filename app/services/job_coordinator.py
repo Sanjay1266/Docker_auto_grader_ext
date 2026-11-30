@@ -49,7 +49,8 @@ class JobCoordinator:
         students: List[Student],
         deadline: Optional[str] = None,
         run_container_tests: bool = True,
-        roster_id: Optional[str] = None
+        roster_id: Optional[str] = None,
+        repo_pattern: Optional[str] = None
     ) -> str:
         job_id = str(uuid.uuid4())
         now_str = datetime.now(timezone.utc).isoformat()
@@ -59,6 +60,7 @@ class JobCoordinator:
                 roll_number=s.roll_number,
                 name=s.name,
                 image_name=s.image_name,
+                docker_username=s.docker_username,
                 verdict="PENDING"
             )
             for s in students
@@ -68,6 +70,7 @@ class JobCoordinator:
             job_id=job_id,
             roster_id=roster_id,
             assignment_type=assignment_type,
+            repo_pattern=repo_pattern,
             status="PENDING",
             total_students=len(students),
             processed_students=0,
@@ -83,7 +86,8 @@ class JobCoordinator:
                 students=students,
                 assignment_type=assignment_type,
                 deadline=deadline,
-                run_container_tests=run_container_tests
+                run_container_tests=run_container_tests,
+                repo_pattern=repo_pattern
             )
         )
 
@@ -95,21 +99,64 @@ class JobCoordinator:
         students: List[Student],
         assignment_type: str,
         deadline: Optional[str],
-        run_container_tests: bool
+        run_container_tests: bool,
+        repo_pattern: Optional[str] = None
     ) -> None:
         job = self.jobs[job_id]
         job.status = "RUNNING"
         settings = get_settings()
 
-        # Step 1: Concurrently crawl Docker Hub metadata for all students
+        # Step 1: Concurrently crawl / resolve Docker Hub metadata for all students
         async def check_hub(idx: int, student: Student):
-            hub_meta = await self.hub_client.get_tag_metadata(student.image_name, deadline=deadline)
+            target_image = student.image_name
+
+            # Automatically resolve repository from Docker Hub username if image_name not given
+            if not target_image and student.docker_username:
+                resolved_img, resolve_err = await self.hub_client.find_image_for_assignment(
+                    username=student.docker_username,
+                    assignment_type=assignment_type,
+                    custom_pattern=repo_pattern
+                )
+                if resolved_img:
+                    target_image = resolved_img
+                    student.image_name = resolved_img
+                    job.results[idx].image_name = resolved_img
+                    job.results[idx].resolved_repo = resolved_img
+                else:
+                    job.results[idx].verdict = "NO_REPO_FOUND"
+                    job.results[idx].final_score = 0.0
+                    job.results[idx].test_result = TestResult(
+                        image_name=student.docker_username,
+                        status="FAIL",
+                        exit_code=1,
+                        assertions=[TestAssertion(name="Repository Discovery", passed=False, details=resolve_err or "No matching repository found")],
+                        stdout="",
+                        stderr=resolve_err or "No matching repository found in student Docker Hub profile",
+                        execution_time_seconds=0.0
+                    )
+                    return
+
+            if not target_image:
+                job.results[idx].verdict = "INVALID_IMAGE"
+                job.results[idx].final_score = 0.0
+                job.results[idx].test_result = TestResult(
+                    image_name="missing",
+                    status="FAIL",
+                    exit_code=1,
+                    assertions=[TestAssertion(name="Image Definition", passed=False, details="No Docker image or username provided")],
+                    stdout="",
+                    stderr="Missing Docker image and username",
+                    execution_time_seconds=0.0
+                )
+                return
+
+            hub_meta = await self.hub_client.get_tag_metadata(target_image, deadline=deadline)
             job.results[idx].hub_metadata = hub_meta
             if not hub_meta.exists:
                 job.results[idx].verdict = "INVALID_IMAGE"
                 job.results[idx].final_score = 0.0
                 job.results[idx].test_result = TestResult(
-                    image_name=student.image_name,
+                    image_name=target_image,
                     status="FAIL",
                     exit_code=1,
                     assertions=[TestAssertion(name="Docker Hub Existence", passed=False, details=hub_meta.error or "Not found")],
