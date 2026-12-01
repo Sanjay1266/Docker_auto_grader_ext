@@ -359,8 +359,13 @@ body {
     flex: 1;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
     background: var(--primary-hover);
+}
+
+.btn-primary:disabled, .btn-secondary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 
 .btn-secondary {
@@ -369,7 +374,7 @@ body {
     border: 1px solid var(--border-color);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
     background: #E2E8F0;
 }
 
@@ -701,4 +706,50 @@ body {
     border-top: 1px solid var(--border-color);
     display: flex;
     justify-content: flex-end;
+}
+
+/* Scoring Rubric Box */
+.rubric-box {
+    background: #F8FAFC;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 0.75rem 0.9rem;
+}
+
+.rubric-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.6rem;
+}
+
+.rubric-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.6rem;
+}
+
+@media (max-width: 640px) {
+    .rubric-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+.rubric-item label {
+    display: block;
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    margin-bottom: 0.2rem;
+}
+
+.input-sm {
+    padding: 0.4rem 0.5rem;
+    font-size: 0.8125rem;
+}
+
+.score-breakdown-mini {
+    font-size: 0.7rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
 }

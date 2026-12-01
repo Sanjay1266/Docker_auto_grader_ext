@@ -85,3 +85,103 @@ def test_evaluate_start_and_status_and_report():
     assert report_res.status_code == 200
     assert "spreadsheetml" in report_res.headers["content-type"]
     assert len(report_res.content) > 1000
+
+
+def test_scoring_rubric_validation_rejects_over_100():
+    req = {
+        "direct_images": ["library/alpine:latest"],
+        "assignment_type": "ipfs",
+        "run_container_tests": False,
+        "scoring_rubric": {
+            "hub_or_pull_marks": 20,
+            "on_time_marks": 20,
+            "container_start_marks": 30,
+            "functional_test_marks": 40
+        }
+    }
+    res = client.post("/api/evaluate/start", json=req)
+    assert res.status_code == 422
+
+
+def test_rubric_partial_scoring_and_excel_report_with_commands():
+    from app.models.grading import (
+        ScoringRubric,
+        TestResult,
+        TestAssertion,
+        CommandLog,
+        EvaluationJob,
+        StudentEvaluation,
+    )
+    from app.models.docker_hub import DockerHubTagMetadata
+    from app.services.job_coordinator import compute_rubric_score
+    from app.services.report_generator import generate_evaluation_excel_report
+
+    rubric = ScoringRubric(
+        hub_or_pull_marks=5,
+        on_time_marks=15,
+        container_start_marks=20,
+        functional_test_marks=60,
+    )
+    hub_meta = DockerHubTagMetadata(
+        namespace="student", repository="ipfs", tag="latest", exists=True, is_late=False
+    )
+    test_res = TestResult(
+        image_name="student/ipfs:latest",
+        status="FAIL",
+        exit_code=0,
+        container_cmd="ipfs daemon",
+        assigned_ports={"5001/tcp": "55001"},
+        commands_executed=[
+            CommandLog(command="ipfs version", exit_code=0, output="ipfs version 0.12.0"),
+            CommandLog(command="ipfs add /tmp/test.txt", exit_code=1, output="error"),
+        ],
+        assertions=[
+            TestAssertion(name="Image Pull", passed=True),
+            TestAssertion(name="Daemon Readiness", passed=True),
+            TestAssertion(name="IPFS Version Check", passed=True),
+            TestAssertion(name="IPFS Add File", passed=False),
+        ],
+        stdout="\x1b[32mDaemon is ready\x1b[0m\x00",
+        stderr="Failed ipfs add",
+    )
+
+    total, breakdown = compute_rubric_score(hub_meta, test_res, rubric, run_container_tests=True)
+    # 5 (pull) + 15 (on-time) + 20 (start) + 30 (1/2 functional tests) = 70
+    assert total == 70.0
+    assert breakdown == {
+        "hub_or_pull": 5.0,
+        "on_time": 15.0,
+        "container_start": 20.0,
+        "functional_tests": 30.0,
+    }
+
+    job = EvaluationJob(
+        job_id="job-rubric-test",
+        assignment_type="ipfs",
+        scoring_rubric=rubric,
+        status="COMPLETED",
+        total_students=1,
+        processed_students=1,
+        created_at="2026-12-02T00:00:00Z",
+        results=[
+            StudentEvaluation(
+                roll_number="2026-001",
+                name="Alice",
+                image_name="student/ipfs:latest",
+                hub_metadata=hub_meta,
+                test_result=test_res,
+                score_breakdown=breakdown,
+                final_score=total,
+                verdict="FAIL",
+            )
+        ],
+    )
+    stream = generate_evaluation_excel_report(job)
+    wb = openpyxl.load_workbook(stream)
+    assert "Executive Summary" in wb.sheetnames
+    assert "Detailed Results" in wb.sheetnames
+    assert "Execution Logs" in wb.sheetnames
+    logs_ws = wb["Execution Logs"]
+    assert "ipfs daemon" in str(logs_ws["D2"].value)
+    assert "$ ipfs version" in str(logs_ws["E2"].value)
+    assert "Daemon is ready" in str(logs_ws["G2"].value)

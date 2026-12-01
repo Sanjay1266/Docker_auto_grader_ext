@@ -13,14 +13,24 @@ const state = {
     timerInterval: null
 };
 
-document.addEventListener('DOMContentLoaded', () => {
-    // Restore previous roster badge if stored
-    if (state.currentRosterId && state.currentRosterFilename) {
-        showRosterBadge(state.currentRosterFilename, state.currentStudentCount);
-    }
-
+document.addEventListener('DOMContentLoaded', async () => {
     // Check backend health
     checkBackendHealth();
+    updateRubricTotal();
+
+    // Restore previous roster badge only if it still exists on the server
+    if (state.currentRosterId && state.currentRosterFilename) {
+        try {
+            const res = await API.getRoster(state.currentRosterId);
+            if (res.ok) {
+                showRosterBadge(state.currentRosterFilename, state.currentStudentCount);
+            } else if (res.status === 404) {
+                clearRoster();
+            }
+        } catch (e) {
+            showRosterBadge(state.currentRosterFilename, state.currentStudentCount);
+        }
+    }
 
     // Restore active job if present
     if (state.activeJobId) {
@@ -32,6 +42,7 @@ document.addEventListener('DOMContentLoaded', () => {
 const API = {
     health: () => fetch('/api/health').then(r => r.json()),
     uploadRoster: (formData) => fetch('/api/roster/upload', { method: 'POST', body: formData }),
+    getRoster: (rosterId) => fetch(`/api/roster/${encodeURIComponent(rosterId)}`),
     startEval: (payload) => fetch('/api/evaluate/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -42,8 +53,8 @@ const API = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
     }),
-    jobStatus: (jobId) => fetch(`/api/jobs/${jobId}/status`).then(r => r.json()),
-    jobLogs: (jobId, roll) => fetch(`/api/jobs/${jobId}/logs?roll_number=${encodeURIComponent(roll || '')}`).then(r => r.json())
+    jobStatus: (jobId) => fetch(`/api/jobs/${encodeURIComponent(jobId)}/status`),
+    jobLogs: (jobId, roll) => fetch(`/api/jobs/${encodeURIComponent(jobId)}/logs?roll_number=${encodeURIComponent(roll || '')}`).then(r => r.json())
 };
 
 async function checkBackendHealth() {
@@ -163,6 +174,80 @@ function clearRoster() {
     document.getElementById('file-input').value = '';
 }
 
+function _parseNonNegInput(id) {
+    const el = document.getElementById(id);
+    if (!el || el.value === '') return 0;
+    const val = parseFloat(el.value);
+    if (isNaN(val) || val < 0) {
+        el.value = '0';
+        return 0;
+    }
+    return val;
+}
+
+function getRubricValues() {
+    return {
+        hub_or_pull_marks: _parseNonNegInput('rubric-pull'),
+        on_time_marks: _parseNonNegInput('rubric-ontime'),
+        container_start_marks: _parseNonNegInput('rubric-start'),
+        functional_test_marks: _parseNonNegInput('rubric-tests')
+    };
+}
+
+function updateRubricTotal(changedInput = null) {
+    const ids = ['rubric-pull', 'rubric-ontime', 'rubric-start', 'rubric-tests'];
+    let r = getRubricValues();
+    let total = Math.round((r.hub_or_pull_marks + r.on_time_marks + r.container_start_marks + r.functional_test_marks) * 100) / 100;
+
+    // Strictly enforce the 100-point cap as the evaluator types
+    if (total > 100 && changedInput && ids.includes(changedInput.id)) {
+        const currentVal = _parseNonNegInput(changedInput.id);
+        const othersSum = Math.round((total - currentVal) * 100) / 100;
+        const maxAllowed = Math.max(0, Math.round((100 - othersSum) * 100) / 100);
+        changedInput.value = String(maxAllowed);
+        r = getRubricValues();
+        total = Math.round((r.hub_or_pull_marks + r.on_time_marks + r.container_start_marks + r.functional_test_marks) * 100) / 100;
+    }
+
+    const badge = document.getElementById('rubric-total-badge');
+    const hint = document.getElementById('rubric-hint');
+    const btnFull = document.getElementById('btn-start-full');
+    const btnPre = document.getElementById('btn-start-preflight');
+
+    if (btnFull) btnFull.disabled = (total > 100 || total <= 0);
+    if (btnPre) btnPre.disabled = (total > 100 || total <= 0);
+
+    if (!badge) return total;
+
+    badge.textContent = `Total: ${total} / 100`;
+    badge.className = 'pill';
+    if (total > 100 || total <= 0) {
+        badge.classList.add('pill-fail');
+        if (hint) hint.textContent = total > 100
+            ? 'Total cannot exceed 100! Please reduce one or more weights.'
+            : 'Total rubric marks must be greater than 0.';
+    } else if (total === 100) {
+        badge.classList.add('pill-pass');
+        if (hint) hint.textContent = 'Assign marks per stage. Total score is strictly capped at 100.';
+    } else {
+        badge.classList.add('pill-late');
+        if (hint) hint.textContent = `Configured max score is ${total} / 100 (click "Balance 100" to fill Functional Tests).`;
+    }
+    return total;
+}
+
+function balanceRubricTo100() {
+    const pull = _parseNonNegInput('rubric-pull');
+    const onTime = _parseNonNegInput('rubric-ontime');
+    const start = _parseNonNegInput('rubric-start');
+    const used = Math.round((pull + onTime + start) * 100) / 100;
+    const testsEl = document.getElementById('rubric-tests');
+    if (testsEl) {
+        testsEl.value = String(Math.max(0, Math.round((100 - used) * 100) / 100));
+    }
+    updateRubricTotal(testsEl);
+}
+
 // Start Evaluation
 async function startEvaluation(runContainerTests) {
     const assignmentType = document.getElementById('assignment-type').value;
@@ -171,11 +256,19 @@ async function startEvaluation(runContainerTests) {
     const deadlineVal = document.getElementById('deadline-input').value;
     const deadline = deadlineVal ? deadlineVal : null;
 
+    const rubric = getRubricValues();
+    const rubricTotal = updateRubricTotal();
+    if (rubricTotal > 100) {
+        alert(`Total scoring rubric marks (${rubricTotal}) cannot exceed 100. Please adjust the weights.`);
+        return;
+    }
+
     let payload = {
         assignment_type: assignmentType,
         repo_pattern: repoPattern ? repoPattern : null,
         deadline: deadline,
-        run_container_tests: runContainerTests
+        run_container_tests: runContainerTests,
+        scoring_rubric: rubric
     };
 
     if (state.intakeMode === 'roster') {
@@ -203,6 +296,11 @@ async function startEvaluation(runContainerTests) {
         const res = await endpoint(payload);
         if (!res.ok) {
             const err = await res.json();
+            if (res.status === 404 && state.intakeMode === 'roster') {
+                clearRoster();
+                alert('Your previously uploaded roster expired (server restarted). Please re-upload the Excel file.');
+                return;
+            }
             alert(`Failed to start evaluation: ${err.detail || 'Unknown error'}`);
             return;
         }
@@ -248,9 +346,30 @@ function startPolling(jobId) {
     }, 2000);
 }
 
+function clearActiveJob() {
+    clearInterval(state.pollingInterval);
+    clearInterval(state.timerInterval);
+    state.pollingInterval = null;
+    state.timerInterval = null;
+    state.activeJobId = null;
+    state.jobData = null;
+    localStorage.removeItem('grader_active_job_id');
+}
+
 async function fetchJobStatus(jobId) {
     try {
-        const data = await API.jobStatus(jobId);
+        const res = await API.jobStatus(jobId);
+        if (res.status === 404) {
+            console.info(`Job ${jobId} no longer exists on server; clearing stale job state.`);
+            clearActiveJob();
+            return;
+        }
+        if (!res.ok) {
+            console.error(`Error fetching job status: HTTP ${res.status}`);
+            return;
+        }
+
+        const data = await res.json();
         state.jobData = data;
         renderJobProgress(data);
         filterResults();
@@ -258,6 +377,8 @@ async function fetchJobStatus(jobId) {
         if (data.status === 'COMPLETED' || data.status === 'FAILED') {
             clearInterval(state.pollingInterval);
             clearInterval(state.timerInterval);
+            state.pollingInterval = null;
+            state.timerInterval = null;
             document.getElementById('btn-export-excel').disabled = false;
         }
     } catch (e) {
@@ -372,6 +493,12 @@ function filterResults() {
             imageDisplay = `<div style="font-weight:600; color:#1E40AF; margin-bottom:2px;">@${escapeHtml(r.docker_username)}</div>${imageDisplay}`;
         }
 
+        const bd = r.score_breakdown || {};
+        const hasBd = Object.keys(bd).length > 0;
+        const bdHtml = hasBd
+            ? `<div class="score-breakdown-mini">P:${bd.hub_or_pull ?? 0} | T:${bd.on_time ?? 0} | S:${bd.container_start ?? 0} | F:${bd.functional_tests ?? 0}</div>`
+            : '';
+
         return `
             <tr>
                 <td><strong>${safeRoll}</strong></td>
@@ -380,7 +507,7 @@ function filterResults() {
                 <td>${hubStatus}</td>
                 <td>${latenessBadge}</td>
                 <td><span class="pill ${verdictClass}">${escapeHtml(r.verdict)}</span></td>
-                <td><strong>${r.final_score}</strong></td>
+                <td><strong>${r.final_score}</strong>${bdHtml}</td>
                 <td>
                     <button class="btn-secondary btn-sm" onclick="openLogModal('${safeRoll}')">
                         🔍 View Log
@@ -399,10 +526,32 @@ function openLogModal(rollNumber) {
     if (!student) return;
 
     document.getElementById('modal-title').textContent = `Diagnostics: ${student.roll_number}`;
-    document.getElementById('modal-subtitle').textContent = `Student: ${student.name || 'N/A'} | Image: ${student.image_name}`;
+    document.getElementById('modal-subtitle').textContent = `Student: ${student.name || 'N/A'} | Image: ${student.image_name || 'N/A'} | Score: ${student.final_score}/100`;
 
+    const cmdInfoEl = document.getElementById('modal-cmd-info');
+    const execCmdsEl = document.getElementById('modal-exec-cmds');
     const assertionsList = document.getElementById('modal-assertions');
     const test = student.test_result;
+
+    if (cmdInfoEl) {
+        const infoLines = [];
+        if (test && test.container_cmd) infoLines.push(`Startup Cmd: ${test.container_cmd}`);
+        if (test && test.assigned_ports && Object.keys(test.assigned_ports).length > 0) {
+            const pList = Object.entries(test.assigned_ports).map(([k, v]) => `${k} -> localhost:${v}`).join(', ');
+            infoLines.push(`Port Bindings: ${pList}`);
+        }
+        cmdInfoEl.textContent = infoLines.length > 0 ? infoLines.join('\n') : 'No container runtime info recorded.';
+    }
+
+    if (execCmdsEl) {
+        if (test && test.commands_executed && test.commands_executed.length > 0) {
+            execCmdsEl.textContent = test.commands_executed.map(c =>
+                `$ ${c.command}  [exit=${c.exit_code}]${c.output ? '\n' + c.output : ''}`
+            ).join('\n\n');
+        } else {
+            execCmdsEl.textContent = 'No in-container exec commands recorded.';
+        }
+    }
 
     if (test && test.assertions && test.assertions.length > 0) {
         assertionsList.innerHTML = test.assertions.map(a => `

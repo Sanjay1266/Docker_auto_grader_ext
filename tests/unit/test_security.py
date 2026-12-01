@@ -45,3 +45,19 @@ def test_set_safe_cell_openpyxl():
     assert cell1.value == "'=SUM(A1:A5)"
     assert cell2.value == "Normal Student Name"
     assert cell3.value == 100
+
+
+def test_sanitize_strips_ansi_and_illegal_xml_chars():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    cell = ws.cell(row=1, column=1)
+
+    dirty_log = "\x1b[32mIPFS started\x1b[0m\x00\x07\x08\nNext line"
+    set_safe_cell(cell, dirty_log)
+    assert cell.value == "IPFS started\nNext line"
+
+    # Saving to BytesIO must succeed without openpyxl IllegalCharacterError
+    import io
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert len(buf.getvalue()) > 0

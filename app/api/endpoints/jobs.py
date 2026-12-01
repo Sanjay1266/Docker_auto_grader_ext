@@ -25,6 +25,7 @@ async def get_job_status(job_id: str):
         "job_id": job.job_id,
         "roster_id": job.roster_id,
         "assignment_type": job.assignment_type,
+        "scoring_rubric": job.scoring_rubric.model_dump(),
         "status": job.status,
         "total_students": job.total_students,
         "processed_students": job.processed_students,
@@ -55,6 +56,10 @@ async def get_job_logs(job_id: str, roll_number: Optional[str] = Query(None)):
             "image_name": r.image_name,
             "verdict": r.verdict,
             "score": r.final_score,
+            "score_breakdown": r.score_breakdown,
+            "container_cmd": test.container_cmd if test else None,
+            "assigned_ports": test.assigned_ports if test else {},
+            "commands_executed": [c.model_dump() for c in test.commands_executed] if test else [],
             "stdout": test.stdout if test else "",
             "stderr": test.stderr if test else (r.hub_metadata.error if r.hub_metadata else ""),
             "assertions": [a.model_dump() for a in test.assertions] if test else []

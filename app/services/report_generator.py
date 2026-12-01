@@ -1,5 +1,4 @@
 import io
-from typing import Any
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -11,13 +10,12 @@ from ..models.grading import EvaluationJob
 def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
     """
     Builds a beautifully styled 3-sheet Excel report:
-    1. Executive Summary
-    2. Detailed Results
-    3. Execution Logs
-    Neutralizes formula injection via set_safe_cell().
+    1. Executive Summary (including configured Scoring Rubric)
+    2. Detailed Results (with per-criterion score breakdown)
+    3. Execution Logs (including startup Cmd, assigned ports, and all exec commands)
+    Neutralizes formula injection and strips XML-illegal control characters via set_safe_cell().
     """
     wb = openpyxl.Workbook()
-    # Remove default sheet
     wb.remove(wb.active)
 
     # Styles
@@ -46,15 +44,15 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         bottom=Side(style="thin", color="D3D3D3")
     )
 
-    # Calculate statistics
     total = len(job.results)
     valid_images = sum(1 for r in job.results if r.hub_metadata and r.hub_metadata.exists)
     missing_images = total - valid_images
     on_time = sum(1 for r in job.results if r.hub_metadata and r.hub_metadata.exists and not r.hub_metadata.is_late)
     late = sum(1 for r in job.results if r.hub_metadata and r.hub_metadata.exists and r.hub_metadata.is_late)
-    passed_tests = sum(1 for r in job.results if "PASS" in r.verdict)
+    passed_tests = sum(1 for r in job.results if "PASS" in (r.verdict or ""))
     failed_tests = total - passed_tests
     pass_rate = round((passed_tests / total * 100.0), 1) if total > 0 else 0.0
+    avg_score = round(sum(r.final_score for r in job.results) / total, 2) if total > 0 else 0.0
 
     # ----------------------------------------------------
     # SHEET 1: Executive Summary
@@ -66,10 +64,11 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
 
     meta_info = [
         ("Job ID", job.job_id),
-        ("Assignment Type", job.assignment_type.upper()),
+        ("Assignment Type", (job.assignment_type or "").upper()),
         ("Job Status", job.status),
         ("Evaluated At", job.completed_at or job.created_at),
         ("Total Submissions", total),
+        ("Average Score (out of 100)", avg_score),
     ]
     for idx, (lbl, val) in enumerate(meta_info, start=4):
         c_lbl = ws1.cell(row=idx, column=2)
@@ -80,11 +79,11 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         c_val.font = regular_font
 
     # KPI Block Header
-    ws1.cell(row=10, column=2, value="Key Performance Indicators (KPIs)").font = Font(name="Calibri", size=12, bold=True, color="1F4E79")
+    ws1.cell(row=11, column=2, value="Key Performance Indicators (KPIs)").font = Font(name="Calibri", size=12, bold=True, color="1F4E79")
 
     kpi_headers = ["Metric", "Count / Value", "Proportion (%)"]
     for c_idx, h in enumerate(kpi_headers, start=2):
-        cell = ws1.cell(row=11, column=c_idx)
+        cell = ws1.cell(row=12, column=c_idx)
         set_safe_cell(cell, h)
         cell.fill = navy_fill
         cell.font = header_font
@@ -100,7 +99,7 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         ("Failing / Rejected Submissions", failed_tests, round(100.0 - pass_rate, 1)),
     ]
 
-    for r_idx, (metric, count_val, pct) in enumerate(kpi_data, start=12):
+    for r_idx, (metric, count_val, pct) in enumerate(kpi_data, start=13):
         fill = PatternFill(start_color="F9FAFB" if r_idx % 2 == 0 else "FFFFFF", fill_type="solid")
         c1 = ws1.cell(row=r_idx, column=2)
         set_safe_cell(c1, metric)
@@ -122,8 +121,41 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         c3.fill = fill
         c3.border = thin_border
 
-    ws1.column_dimensions["B"].width = 35
-    ws1.column_dimensions["C"].width = 20
+    # Scoring Rubric Block
+    rubric = job.scoring_rubric
+    ws1.cell(row=22, column=2, value="Configured Scoring Rubric (Max 100)").font = Font(name="Calibri", size=12, bold=True, color="1F4E79")
+    for c_idx, h in enumerate(["Evaluation Criterion", "Max Marks"], start=2):
+        cell = ws1.cell(row=23, column=c_idx)
+        set_safe_cell(cell, h)
+        cell.fill = navy_fill
+        cell.font = header_font
+        cell.alignment = center_align
+
+    rubric_rows = [
+        ("Image Existence & Pull", rubric.hub_or_pull_marks),
+        ("On-Time Submission", rubric.on_time_marks),
+        ("Container Startup & Readiness", rubric.container_start_marks),
+        ("Dynamic Functional Tests", rubric.functional_test_marks),
+        ("Total Maximum Score", rubric.max_total),
+    ]
+    for r_idx, (crit, marks) in enumerate(rubric_rows, start=24):
+        fill = PatternFill(start_color="F9FAFB" if r_idx % 2 == 0 else "FFFFFF", fill_type="solid")
+        is_total = crit == "Total Maximum Score"
+        c1 = ws1.cell(row=r_idx, column=2)
+        set_safe_cell(c1, crit)
+        c1.font = bold_font if is_total else regular_font
+        c1.fill = fill
+        c1.border = thin_border
+
+        c2 = ws1.cell(row=r_idx, column=3)
+        set_safe_cell(c2, marks)
+        c2.font = bold_font
+        c2.alignment = center_align
+        c2.fill = fill
+        c2.border = thin_border
+
+    ws1.column_dimensions["B"].width = 38
+    ws1.column_dimensions["C"].width = 24
     ws1.column_dimensions["D"].width = 20
 
     # ----------------------------------------------------
@@ -144,7 +176,8 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         "Lateness (Mins)",
         "Container Test",
         "Exit Code",
-        "Score",
+        "Score Breakdown",
+        "Score (/100)",
         "Verdict"
     ]
 
@@ -159,7 +192,6 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         meta = res.hub_metadata
         test = res.test_result
 
-        # Determine deadline label
         if not meta or not meta.exists:
             deadline_status = "N/A"
             lateness_mins = 0.0
@@ -182,6 +214,17 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         elif not image_display:
             image_display = "N/A"
 
+        bd = res.score_breakdown or {}
+        if bd:
+            breakdown_str = (
+                f"Pull:{bd.get('hub_or_pull', 0)} | "
+                f"Time:{bd.get('on_time', 0)} | "
+                f"Start:{bd.get('container_start', 0)} | "
+                f"Tests:{bd.get('functional_tests', 0)}"
+            )
+        else:
+            breakdown_str = "-"
+
         row_values = [
             res.roll_number,
             res.name or "N/A",
@@ -193,6 +236,7 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
             lateness_mins,
             test_status,
             exit_code_str,
+            breakdown_str,
             res.final_score,
             res.verdict
         ]
@@ -207,23 +251,20 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
             cell.fill = zebra_fill
             cell.alignment = left_align
 
-            # Centering for specific columns
-            if col_idx in [1, 4, 7, 8, 9, 10, 11, 12]:
+            if col_idx in [1, 4, 7, 8, 9, 10, 12, 13]:
                 cell.alignment = center_align
 
-            # Verdict badge styling
-            if col_idx == 12:
+            if col_idx == 13:
                 if "PASS" in str(val):
                     cell.fill = pass_fill
                     cell.font = pass_font
                 elif "LATE" in str(val):
                     cell.fill = warn_fill
                     cell.font = warn_font
-                elif any(bad in str(val) for bad in ["FAIL", "INVALID", "PULL_FAILED", "ERROR"]):
+                elif any(bad in str(val) for bad in ["FAIL", "INVALID", "PULL_FAILED", "ERROR", "NO_REPO_FOUND"]):
                     cell.fill = fail_fill
                     cell.font = fail_font
 
-    # Auto column width for Sheet 2
     for col in ws2.columns:
         max_len = 0
         col_letter = get_column_letter(col[0].column)
@@ -231,7 +272,7 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
             val_str = str(cell.value or "")
             if len(val_str) > max_len:
                 max_len = len(val_str)
-        ws2.column_dimensions[col_letter].width = max(max_len + 3, 12)
+        ws2.column_dimensions[col_letter].width = min(max(max_len + 3, 12), 45)
 
     # ----------------------------------------------------
     # SHEET 3: Execution Logs
@@ -244,6 +285,8 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         "Roll Number",
         "Docker Image",
         "Final Verdict",
+        "Container Cmd & Ports",
+        "Executed Commands & Output",
         "Assertions & Checks",
         "Stdout Logs",
         "Stderr / Error Message"
@@ -260,6 +303,26 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         zebra_fill = PatternFill(start_color="F9FAFB" if row_idx % 2 == 0 else "FFFFFF", fill_type="solid")
         test = res.test_result
 
+        image_display = res.image_name or (f"{res.docker_username} (unresolved)" if res.docker_username else "N/A")
+
+        # Container startup command & dynamic port bindings
+        cmd_parts = []
+        if test and test.container_cmd:
+            cmd_parts.append(f"Cmd: {test.container_cmd}")
+        if test and test.assigned_ports:
+            ports_fmt = ", ".join(f"{k}->{v}" for k, v in test.assigned_ports.items())
+            cmd_parts.append(f"Ports: {ports_fmt}")
+        container_cmd_str = "\n".join(cmd_parts) if cmd_parts else "-"
+
+        # Executed test commands inside container
+        if test and test.commands_executed:
+            cmds_summary = "\n\n".join(
+                f"$ {c.command}  [exit={c.exit_code}]\n{c.output}" if c.output else f"$ {c.command}  [exit={c.exit_code}]"
+                for c in test.commands_executed
+            )
+        else:
+            cmds_summary = "-"
+
         # Assertions string
         assertions_summary = ""
         if test and test.assertions:
@@ -275,8 +338,10 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
 
         log_values = [
             res.roll_number,
-            res.image_name,
+            image_display,
             res.verdict,
+            container_cmd_str,
+            cmds_summary,
             assertions_summary,
             stdout_val,
             stderr_val
@@ -288,14 +353,16 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
             cell.font = regular_font
             cell.border = thin_border
             cell.fill = zebra_fill
-            cell.alignment = wrap_align if col_idx in [4, 5, 6] else left_align
+            cell.alignment = wrap_align if col_idx in [4, 5, 6, 7, 8] else left_align
 
     ws3.column_dimensions["A"].width = 18
     ws3.column_dimensions["B"].width = 30
-    ws3.column_dimensions["C"].width = 18
-    ws3.column_dimensions["D"].width = 40
-    ws3.column_dimensions["E"].width = 50
+    ws3.column_dimensions["C"].width = 16
+    ws3.column_dimensions["D"].width = 32
+    ws3.column_dimensions["E"].width = 48
     ws3.column_dimensions["F"].width = 40
+    ws3.column_dimensions["G"].width = 48
+    ws3.column_dimensions["H"].width = 38
 
     stream = io.BytesIO()
     wb.save(stream)

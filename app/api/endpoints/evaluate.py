@@ -48,7 +48,8 @@ async def start_evaluation(req: EvaluateRequest):
         deadline=req.deadline,
         run_container_tests=req.run_container_tests,
         roster_id=req.roster_id,
-        repo_pattern=req.repo_pattern
+        repo_pattern=req.repo_pattern,
+        scoring_rubric=req.scoring_rubric
     )
     return {
         "job_id": job_id,
@@ -70,7 +71,8 @@ async def validate_only(req: EvaluateRequest):
         deadline=req.deadline,
         run_container_tests=False,
         roster_id=req.roster_id,
-        repo_pattern=req.repo_pattern
+        repo_pattern=req.repo_pattern,
+        scoring_rubric=req.scoring_rubric
     )
     return {
         "job_id": job_id,

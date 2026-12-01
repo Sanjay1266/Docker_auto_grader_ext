@@ -10,10 +10,92 @@ from ..models.grading import (
     StudentEvaluation,
     TestResult,
     TestAssertion,
+    ScoringRubric,
 )
+from ..models.docker_hub import DockerHubTagMetadata
 from ..models.roster import Student
 from .docker_hub_client import DockerHubClient
 from .test_runner import TestRunner
+
+
+STARTUP_ASSERTION_NAMES = {
+    "Daemon Readiness",
+    "Container Lifecycle Status",
+    "Endsem Application Startup",
+}
+INFRA_ASSERTION_NAMES = {
+    "Image Pull",
+    "Docker Daemon Availability",
+    "Runtime Execution",
+}
+
+
+def compute_rubric_score(
+    hub_metadata: Optional[DockerHubTagMetadata],
+    test_result: Optional[TestResult],
+    rubric: ScoringRubric,
+    run_container_tests: bool,
+) -> tuple[float, Dict[str, float]]:
+    """
+    Computes granular marks across configured rubric criteria, strictly capped at 100.0.
+    """
+    if not hub_metadata or not hub_metadata.exists:
+        return 0.0, {
+            "hub_or_pull": 0.0,
+            "on_time": 0.0,
+            "container_start": 0.0,
+            "functional_tests": 0.0,
+        }
+
+    on_time_score = rubric.on_time_marks if not hub_metadata.is_late else 0.0
+
+    if not run_container_tests:
+        hub_score = rubric.hub_or_pull_marks
+        total = min(round(hub_score + on_time_score, 2), 100.0)
+        return total, {
+            "hub_or_pull": round(hub_score, 2),
+            "on_time": round(on_time_score, 2),
+            "container_start": 0.0,
+            "functional_tests": 0.0,
+        }
+
+    if not test_result or test_result.status in ("PULL_FAILED", "ERROR"):
+        return 0.0, {
+            "hub_or_pull": 0.0,
+            "on_time": 0.0,
+            "container_start": 0.0,
+            "functional_tests": 0.0,
+        }
+
+    # Image existed & pulled cleanly
+    hub_score = rubric.hub_or_pull_marks
+
+    assertions = test_result.assertions or []
+    startup_asserts = [a for a in assertions if a.name in STARTUP_ASSERTION_NAMES]
+    runtime_failed = any(a.name == "Runtime Execution" and not a.passed for a in assertions)
+
+    if startup_asserts:
+        start_score = rubric.container_start_marks if all(a.passed for a in startup_asserts) else 0.0
+    else:
+        start_score = 0.0 if runtime_failed else rubric.container_start_marks
+
+    func_asserts = [
+        a for a in assertions
+        if a.name not in STARTUP_ASSERTION_NAMES and a.name not in INFRA_ASSERTION_NAMES
+    ]
+    if func_asserts:
+        passed_func = sum(1 for a in func_asserts if a.passed)
+        func_score = round(rubric.functional_test_marks * (passed_func / len(func_asserts)), 2)
+    else:
+        func_score = rubric.functional_test_marks if test_result.status == "PASS" else 0.0
+
+    total = min(round(hub_score + on_time_score + start_score + func_score, 2), 100.0)
+    return total, {
+        "hub_or_pull": round(hub_score, 2),
+        "on_time": round(on_time_score, 2),
+        "container_start": round(start_score, 2),
+        "functional_tests": round(func_score, 2),
+    }
 
 
 class JobCoordinator:
@@ -50,10 +132,12 @@ class JobCoordinator:
         deadline: Optional[str] = None,
         run_container_tests: bool = True,
         roster_id: Optional[str] = None,
-        repo_pattern: Optional[str] = None
+        repo_pattern: Optional[str] = None,
+        scoring_rubric: Optional[ScoringRubric] = None
     ) -> str:
         job_id = str(uuid.uuid4())
         now_str = datetime.now(timezone.utc).isoformat()
+        rubric = scoring_rubric or ScoringRubric()
 
         evaluations = [
             StudentEvaluation(
@@ -71,6 +155,7 @@ class JobCoordinator:
             roster_id=roster_id,
             assignment_type=assignment_type,
             repo_pattern=repo_pattern,
+            scoring_rubric=rubric,
             status="PENDING",
             total_students=len(students),
             processed_students=0,
@@ -87,7 +172,8 @@ class JobCoordinator:
                 assignment_type=assignment_type,
                 deadline=deadline,
                 run_container_tests=run_container_tests,
-                repo_pattern=repo_pattern
+                repo_pattern=repo_pattern,
+                rubric=rubric
             )
         )
 
@@ -100,11 +186,13 @@ class JobCoordinator:
         assignment_type: str,
         deadline: Optional[str],
         run_container_tests: bool,
-        repo_pattern: Optional[str] = None
+        repo_pattern: Optional[str] = None,
+        rubric: Optional[ScoringRubric] = None
     ) -> None:
         job = self.jobs[job_id]
         job.status = "RUNNING"
         settings = get_settings()
+        active_rubric = rubric or job.scoring_rubric
 
         # Step 1: Concurrently crawl / resolve Docker Hub metadata for all students
         async def check_hub(idx: int, student: Student):
@@ -199,19 +287,24 @@ class JobCoordinator:
                         else False
                     )
 
+                    total_score, breakdown = compute_rubric_score(
+                        hub_metadata=job.results[idx].hub_metadata,
+                        test_result=test_result,
+                        rubric=active_rubric,
+                        run_container_tests=True,
+                    )
+                    job.results[idx].score_breakdown = breakdown
+                    job.results[idx].final_score = total_score
+
                     if test_result.status == "PASS":
                         if is_late:
                             job.results[idx].verdict = "LATE_PASS"
-                            job.results[idx].final_score = 80.0  # 20% penalty for lateness
                         else:
                             job.results[idx].verdict = "PASS"
-                            job.results[idx].final_score = 100.0
                     elif test_result.status == "PULL_FAILED":
                         job.results[idx].verdict = "PULL_FAILED"
-                        job.results[idx].final_score = 0.0
                     else:
                         job.results[idx].verdict = "FAIL"
-                        job.results[idx].final_score = 0.0
 
                     job.processed_students += 1
 
@@ -221,7 +314,14 @@ class JobCoordinator:
             # Stage 1 only
             for r in job.results:
                 if r.hub_metadata and r.hub_metadata.exists:
-                    r.final_score = 100.0 if not r.hub_metadata.is_late else 80.0
+                    total_score, breakdown = compute_rubric_score(
+                        hub_metadata=r.hub_metadata,
+                        test_result=None,
+                        rubric=active_rubric,
+                        run_container_tests=False,
+                    )
+                    r.score_breakdown = breakdown
+                    r.final_score = total_score
                     r.verdict = "PASS" if not r.hub_metadata.is_late else "LATE_PASS"
                 job.processed_students += 1
 

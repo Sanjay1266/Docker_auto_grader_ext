@@ -1,6 +1,40 @@
-from typing import Optional, List
-from pydantic import BaseModel, Field
+from typing import Optional, List, Dict
+from pydantic import BaseModel, Field, model_validator
 from .docker_hub import DockerHubTagMetadata
+
+
+class ScoringRubric(BaseModel):
+    hub_or_pull_marks: float = Field(10.0, ge=0.0, le=100.0, description="Marks for valid Docker Hub image & pull")
+    on_time_marks: float = Field(10.0, ge=0.0, le=100.0, description="Marks for on-time submission")
+    container_start_marks: float = Field(20.0, ge=0.0, le=100.0, description="Marks for container startup & readiness")
+    functional_test_marks: float = Field(60.0, ge=0.0, le=100.0, description="Marks for dynamic functional test assertions")
+
+    @model_validator(mode="after")
+    def validate_total_under_100(self):
+        total = (
+            self.hub_or_pull_marks
+            + self.on_time_marks
+            + self.container_start_marks
+            + self.functional_test_marks
+        )
+        if round(total, 4) > 100.0:
+            raise ValueError(
+                f"Total scoring rubric marks ({total}) cannot exceed 100."
+            )
+        return self
+
+    @property
+    def max_total(self) -> float:
+        return min(
+            round(
+                self.hub_or_pull_marks
+                + self.on_time_marks
+                + self.container_start_marks
+                + self.functional_test_marks,
+                2,
+            ),
+            100.0,
+        )
 
 
 class AssignmentConfig(BaseModel):
@@ -17,11 +51,20 @@ class TestAssertion(BaseModel):
     details: Optional[str] = None
 
 
+class CommandLog(BaseModel):
+    command: str
+    exit_code: Optional[int] = None
+    output: str = ""
+
+
 class TestResult(BaseModel):
     __test__ = False
     image_name: str
     status: str = "PENDING"  # PASS, FAIL, PULL_FAILED, TIMEOUT, ERROR, SKIPPED
     exit_code: Optional[int] = None
+    container_cmd: Optional[str] = None
+    assigned_ports: Dict[str, str] = {}
+    commands_executed: List[CommandLog] = []
     assertions: List[TestAssertion] = []
     stdout: str = ""
     stderr: str = ""
@@ -36,6 +79,7 @@ class StudentEvaluation(BaseModel):
     resolved_repo: Optional[str] = None
     hub_metadata: Optional[DockerHubTagMetadata] = None
     test_result: Optional[TestResult] = None
+    score_breakdown: Dict[str, float] = {}
     final_score: float = 0.0
     verdict: str = "PENDING"  # PASS, FAIL, LATE, INVALID_IMAGE, PULL_FAILED, NO_REPO_FOUND, PENDING, RUNNING
 
@@ -45,6 +89,7 @@ class EvaluationJob(BaseModel):
     roster_id: Optional[str] = None
     assignment_type: str
     repo_pattern: Optional[str] = None
+    scoring_rubric: ScoringRubric = Field(default_factory=ScoringRubric)
     status: str = "PENDING"  # PENDING, RUNNING, COMPLETED, FAILED
     total_students: int = 0
     processed_students: int = 0
@@ -61,3 +106,4 @@ class EvaluateRequest(BaseModel):
     repo_pattern: Optional[str] = None
     deadline: Optional[str] = None
     run_container_tests: bool = True
+    scoring_rubric: Optional[ScoringRubric] = None
