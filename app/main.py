@@ -47,6 +47,14 @@ def create_app() -> FastAPI:
             content={"detail": str(exc), "type": exc.__class__.__name__}
         )
 
+    # Prevent browser caching of SPA HTML/JS/CSS during development & updates
+    @app.middleware("http")
+    async def no_cache_static(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith(("/js/", "/css/")):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return response
+
     # Static assets and SPA mounting
     static_dir = os.path.join(os.path.dirname(__file__), "static")
     if os.path.isdir(static_dir):

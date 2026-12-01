@@ -335,14 +335,23 @@ function resetTimer() {
     if (timerEl) timerEl.textContent = 'Elapsed: 00:00';
 }
 
-function startPolling(jobId) {
-    if (state.pollingInterval) clearInterval(state.pollingInterval);
+async function startPolling(jobId) {
+    if (state.pollingInterval) {
+        clearInterval(state.pollingInterval);
+        state.pollingInterval = null;
+    }
 
-    // Initial immediate fetch
-    fetchJobStatus(jobId);
+    const shouldContinue = await fetchJobStatus(jobId);
+    if (!shouldContinue || state.activeJobId !== jobId) {
+        return;
+    }
 
-    state.pollingInterval = setInterval(() => {
-        fetchJobStatus(jobId);
+    state.pollingInterval = setInterval(async () => {
+        const keepGoing = await fetchJobStatus(jobId);
+        if (!keepGoing && state.pollingInterval) {
+            clearInterval(state.pollingInterval);
+            state.pollingInterval = null;
+        }
     }, 2000);
 }
 
@@ -362,11 +371,11 @@ async function fetchJobStatus(jobId) {
         if (res.status === 404) {
             console.info(`Job ${jobId} no longer exists on server; clearing stale job state.`);
             clearActiveJob();
-            return;
+            return false;
         }
         if (!res.ok) {
             console.error(`Error fetching job status: HTTP ${res.status}`);
-            return;
+            return false;
         }
 
         const data = await res.json();
@@ -380,9 +389,12 @@ async function fetchJobStatus(jobId) {
             state.pollingInterval = null;
             state.timerInterval = null;
             document.getElementById('btn-export-excel').disabled = false;
+            return false;
         }
+        return true;
     } catch (e) {
         console.error('Error fetching job status:', e);
+        return false;
     }
 }
 
