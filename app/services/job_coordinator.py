@@ -109,11 +109,20 @@ class JobCoordinator:
         self.hub_client = DockerHubClient()
         self.test_runner = TestRunner()
 
-    def store_roster(self, roster_id: str, filename: str, students: List[Student]) -> None:
+    def store_roster(
+        self,
+        roster_id: str,
+        filename: str,
+        students: List[Student],
+        columns: Optional[List[str]] = None,
+        column_mapping: Optional[Dict[str, Optional[str]]] = None
+    ) -> None:
         self.rosters[roster_id] = {
             "roster_id": roster_id,
             "filename": filename,
             "students": students,
+            "columns": columns or [],
+            "column_mapping": column_mapping or {},
             "uploaded_at": datetime.now(timezone.utc).isoformat()
         }
 
@@ -133,11 +142,21 @@ class JobCoordinator:
         run_container_tests: bool = True,
         roster_id: Optional[str] = None,
         repo_pattern: Optional[str] = None,
-        scoring_rubric: Optional[ScoringRubric] = None
+        scoring_rubric: Optional[ScoringRubric] = None,
+        source_columns: Optional[List[str]] = None
     ) -> str:
         job_id = str(uuid.uuid4())
         now_str = datetime.now(timezone.utc).isoformat()
         rubric = scoring_rubric or ScoringRubric()
+
+        cols = list(source_columns or [])
+        if not cols and students:
+            seen_cols = set()
+            for s in students:
+                for k in (s.extra_columns or {}).keys():
+                    if k not in seen_cols:
+                        seen_cols.add(k)
+                        cols.append(k)
 
         evaluations = [
             StudentEvaluation(
@@ -145,6 +164,7 @@ class JobCoordinator:
                 name=s.name,
                 image_name=s.image_name,
                 docker_username=s.docker_username,
+                extra_columns=dict(s.extra_columns or {}),
                 verdict="PENDING"
             )
             for s in students
@@ -155,6 +175,7 @@ class JobCoordinator:
             roster_id=roster_id,
             assignment_type=assignment_type,
             repo_pattern=repo_pattern,
+            source_columns=cols,
             scoring_rubric=rubric,
             status="PENDING",
             total_students=len(students),
@@ -239,6 +260,20 @@ class JobCoordinator:
                 return
 
             hub_meta = await self.hub_client.get_tag_metadata(target_image, deadline=deadline)
+            # If bare single-token image wasn't an official library image, try resolving it as a Docker Hub username
+            if not hub_meta.exists and student.docker_username and '/' not in target_image and ':' not in target_image:
+                resolved_img, _ = await self.hub_client.find_image_for_assignment(
+                    username=student.docker_username,
+                    assignment_type=assignment_type,
+                    custom_pattern=repo_pattern
+                )
+                if resolved_img:
+                    target_image = resolved_img
+                    student.image_name = resolved_img
+                    job.results[idx].image_name = resolved_img
+                    job.results[idx].resolved_repo = resolved_img
+                    hub_meta = await self.hub_client.get_tag_metadata(target_image, deadline=deadline)
+
             job.results[idx].hub_metadata = hub_meta
             if not hub_meta.exists:
                 job.results[idx].verdict = "INVALID_IMAGE"

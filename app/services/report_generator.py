@@ -165,7 +165,17 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
     ws2.views.sheetView[0].showGridLines = True
     ws2.freeze_panes = "A2"
 
-    headers_2 = [
+    # Preserve all original Excel columns in Sheet 2
+    source_cols = list(job.source_columns or [])
+    if not source_cols and job.results:
+        seen_src = set()
+        for r in job.results:
+            for k in (r.extra_columns or {}).keys():
+                if k not in seen_src:
+                    seen_src.add(k)
+                    source_cols.append(k)
+
+    base_headers_2 = [
         "Roll Number",
         "Student Name",
         "Docker Image",
@@ -180,6 +190,8 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         "Score (/100)",
         "Verdict"
     ]
+    excel_col_headers = [f"Excel: {c}" for c in source_cols]
+    headers_2 = base_headers_2 + excel_col_headers
 
     for col_idx, h_text in enumerate(headers_2, start=1):
         cell = ws2.cell(row=1, column=col_idx)
@@ -225,6 +237,8 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
         else:
             breakdown_str = "-"
 
+        extra_vals = [(res.extra_columns or {}).get(col_name, "") for col_name in source_cols]
+
         row_values = [
             res.roll_number,
             res.name or "N/A",
@@ -239,7 +253,7 @@ def generate_evaluation_excel_report(job: EvaluationJob) -> io.BytesIO:
             breakdown_str,
             res.final_score,
             res.verdict
-        ]
+        ] + extra_vals
 
         zebra_fill = PatternFill(start_color="F9FAFB" if row_idx % 2 == 0 else "FFFFFF", fill_type="solid")
 

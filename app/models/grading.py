@@ -1,4 +1,4 @@
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field, model_validator
 from .docker_hub import DockerHubTagMetadata
 
@@ -77,11 +77,12 @@ class StudentEvaluation(BaseModel):
     image_name: Optional[str] = None
     docker_username: Optional[str] = None
     resolved_repo: Optional[str] = None
+    extra_columns: Dict[str, Any] = Field(default_factory=dict)
     hub_metadata: Optional[DockerHubTagMetadata] = None
     test_result: Optional[TestResult] = None
     score_breakdown: Dict[str, float] = {}
     final_score: float = 0.0
-    verdict: str = "PENDING"  # PASS, FAIL, LATE, INVALID_IMAGE, PULL_FAILED, NO_REPO_FOUND, PENDING, RUNNING
+    verdict: str = "PENDING"  # PASS, FAIL, LATE, INVALID_IMAGE, PULL_FAILED, NO_REPO_FOUND, MISSING_IMAGE, PENDING, RUNNING
 
 
 class EvaluationJob(BaseModel):
@@ -89,6 +90,7 @@ class EvaluationJob(BaseModel):
     roster_id: Optional[str] = None
     assignment_type: str
     repo_pattern: Optional[str] = None
+    source_columns: List[str] = Field(default_factory=list)
     scoring_rubric: ScoringRubric = Field(default_factory=ScoringRubric)
     status: str = "PENDING"  # PENDING, RUNNING, COMPLETED, FAILED
     total_students: int = 0

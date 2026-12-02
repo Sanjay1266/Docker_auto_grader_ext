@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Unified Docker Auto-Grader & Submission Evaluator</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐳</text></svg>">
-    <link rel="stylesheet" href="css/style.css?v=3">
+    <link rel="stylesheet" href="css/style.css?v=4">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -220,7 +220,7 @@
             <div class="table-responsive">
                 <table class="data-table" id="results-table">
                     <thead>
-                        <tr>
+                        <tr id="results-thead-row">
                             <th>Roll Number</th>
                             <th>Student Name</th>
                             <th>Docker Image</th>
@@ -252,6 +252,10 @@
                 <button class="modal-close" onclick="closeLogModal()">✕</button>
             </div>
             <div class="modal-body">
+                <div class="modal-section" id="modal-excel-row-section">
+                    <h4>Uploaded Excel Row (All Columns)</h4>
+                    <div id="modal-excel-row" class="assertions-list"></div>
+                </div>
                 <div class="modal-section">
                     <h4>Container Cmd &amp; Port Bindings</h4>
                     <pre class="terminal-view" id="modal-cmd-info">No container runtime info recorded.</pre>
@@ -281,6 +285,6 @@
         </div>
     </div>
 
-    <script src="js/app.js?v=3"></script>
+    <script src="js/app.js?v=4"></script>
 </body>
 </html>

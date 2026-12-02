@@ -145,21 +145,28 @@ async function uploadRosterFile(file) {
         state.currentRosterId = data.roster_id;
         state.currentRosterFilename = data.filename;
         state.currentStudentCount = data.student_count;
+        const colSummary = data.columns && data.columns.length
+            ? `${data.columns.length} columns: ${data.columns.join(', ')}`
+            : '';
 
         localStorage.setItem('grader_roster_id', data.roster_id);
         localStorage.setItem('grader_roster_name', data.filename);
         localStorage.setItem('grader_student_count', data.student_count.toString());
+        localStorage.setItem('grader_roster_cols', colSummary);
 
-        showRosterBadge(data.filename, data.student_count);
+        showRosterBadge(data.filename, data.student_count, colSummary);
     } catch (err) {
         alert(`Error uploading file: ${err.message}`);
     }
 }
 
-function showRosterBadge(filename, count) {
+function showRosterBadge(filename, count, colSummary = '') {
     const meta = document.getElementById('roster-meta');
     document.getElementById('meta-filename').textContent = filename;
-    document.getElementById('meta-count').textContent = `${count} students loaded`;
+    const savedCols = colSummary || localStorage.getItem('grader_roster_cols') || '';
+    document.getElementById('meta-count').textContent = savedCols
+        ? `${count} students loaded • ${savedCols}`
+        : `${count} students loaded`;
     meta.classList.remove('hidden');
 }
 
@@ -170,6 +177,7 @@ function clearRoster() {
     localStorage.removeItem('grader_roster_id');
     localStorage.removeItem('grader_roster_name');
     localStorage.removeItem('grader_student_count');
+    localStorage.removeItem('grader_roster_cols');
     document.getElementById('roster-meta').classList.add('hidden');
     document.getElementById('file-input').value = '';
 }
@@ -447,13 +455,32 @@ function filterResults() {
     const query = document.getElementById('table-search').value.toLowerCase().trim();
     const filter = document.getElementById('status-filter').value;
     const tbody = document.getElementById('results-tbody');
+    const theadRow = document.getElementById('results-thead-row');
+
+    const sourceCols = Array.isArray(state.jobData.source_columns) ? state.jobData.source_columns : [];
+    if (theadRow) {
+        const extraHeaders = sourceCols.map(c => `<th>${escapeHtml(c)}</th>`).join('');
+        theadRow.innerHTML = `
+            <th>Roll Number</th>
+            <th>Student Name</th>
+            <th>Docker Image</th>
+            <th>Hub Status</th>
+            <th>Lateness</th>
+            <th>Verdict</th>
+            <th>Score</th>
+            ${extraHeaders}
+            <th>Diagnostics</th>
+        `;
+    }
 
     const filtered = state.jobData.results.filter(r => {
+        const extraText = r.extra_columns ? Object.values(r.extra_columns).join(' ').toLowerCase() : '';
         const matchesQuery = (
             r.roll_number.toLowerCase().includes(query) ||
             (r.name && r.name.toLowerCase().includes(query)) ||
             (r.image_name && r.image_name.toLowerCase().includes(query)) ||
-            (r.docker_username && r.docker_username.toLowerCase().includes(query))
+            (r.docker_username && r.docker_username.toLowerCase().includes(query)) ||
+            extraText.includes(query)
         );
 
         if (!matchesQuery) return false;
@@ -468,8 +495,9 @@ function filterResults() {
         return true;
     });
 
+    const totalColCount = 8 + sourceCols.length;
     if (filtered.length === 0) {
-        tbody.innerHTML = '<tr class="empty-row"><td colspan="8">No matching submissions found.</td></tr>';
+        tbody.innerHTML = `<tr class="empty-row"><td colspan="${totalColCount}">No matching submissions found.</td></tr>`;
         return;
     }
 
@@ -511,6 +539,11 @@ function filterResults() {
             ? `<div class="score-breakdown-mini">P:${bd.hub_or_pull ?? 0} | T:${bd.on_time ?? 0} | S:${bd.container_start ?? 0} | F:${bd.functional_tests ?? 0}</div>`
             : '';
 
+        const extraCells = sourceCols.map(c => {
+            const val = (r.extra_columns && r.extra_columns[c] !== undefined) ? r.extra_columns[c] : '';
+            return `<td>${escapeHtml(String(val || '-'))}</td>`;
+        }).join('');
+
         return `
             <tr>
                 <td><strong>${safeRoll}</strong></td>
@@ -520,6 +553,7 @@ function filterResults() {
                 <td>${latenessBadge}</td>
                 <td><span class="pill ${verdictClass}">${escapeHtml(r.verdict)}</span></td>
                 <td><strong>${r.final_score}</strong>${bdHtml}</td>
+                ${extraCells}
                 <td>
                     <button class="btn-secondary btn-sm" onclick="openLogModal('${safeRoll}')">
                         🔍 View Log
@@ -539,6 +573,23 @@ function openLogModal(rollNumber) {
 
     document.getElementById('modal-title').textContent = `Diagnostics: ${student.roll_number}`;
     document.getElementById('modal-subtitle').textContent = `Student: ${student.name || 'N/A'} | Image: ${student.image_name || 'N/A'} | Score: ${student.final_score}/100`;
+
+    const excelRowEl = document.getElementById('modal-excel-row');
+    const excelRowSection = document.getElementById('modal-excel-row-section');
+    if (excelRowEl && excelRowSection) {
+        const entries = Object.entries(student.extra_columns || {});
+        if (entries.length > 0) {
+            excelRowSection.style.display = 'block';
+            excelRowEl.innerHTML = entries.map(([col, val]) => `
+                <div class="assertion-item">
+                    <strong>${escapeHtml(col)}:</strong>
+                    <span>${escapeHtml(String(val || '-'))}</span>
+                </div>
+            `).join('');
+        } else {
+            excelRowSection.style.display = 'none';
+        }
+    }
 
     const cmdInfoEl = document.getElementById('modal-cmd-info');
     const execCmdsEl = document.getElementById('modal-exec-cmds');

@@ -97,3 +97,112 @@ def test_parse_real_docker_profile_file():
         students = parse_roster_file(content, "docker_profile.xlsx")
         assert len(students) >= 50
         assert students[0].docker_username is not None
+
+
+def test_parse_out_of_format_excel_preserves_all_columns():
+    from app.services.roster_parser import parse_roster_with_metadata
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    # Title banner rows above actual header
+    ws.append(["Department of Computer Science - Lab Evaluation"])
+    ws.append(["Fall Semester 2026"])
+    ws.append([])
+    ws.append([
+        "Timestamp",
+        "Email Address",
+        "Student Roll No.",
+        "Candidate Full Name",
+        "Section",
+        "Enter your Docker Hub Repository Link",
+        "Container Tag",
+        "Remarks"
+    ])
+    ws.append([
+        "2026-12-01 10:00",
+        "alice@univ.edu",
+        "23CYS001",
+        "Alice Walker",
+        "A",
+        "https://hub.docker.com/r/alice/ipfs-node",
+        "v2",
+        "Submitted early"
+    ])
+    ws.append([
+        "2026-12-01 11:00",
+        "bob@univ.edu",
+        "23CYS002",
+        "Bob Miller",
+        "B",
+        "docker pull bob/web-scraper:latest",
+        "",
+        "Tested locally"
+    ])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    parsed = parse_roster_with_metadata(buf.getvalue(), "forms_export.xlsx")
+    assert len(parsed.columns) == 8
+    assert parsed.columns == [
+        "Timestamp",
+        "Email Address",
+        "Student Roll No.",
+        "Candidate Full Name",
+        "Section",
+        "Enter your Docker Hub Repository Link",
+        "Container Tag",
+        "Remarks",
+    ]
+    assert len(parsed.students) == 2
+
+    s0 = parsed.students[0]
+    assert s0.roll_number == "23CYS001"
+    assert s0.name == "Alice Walker"
+    assert s0.image_name == "alice/ipfs-node:latest"
+    assert s0.extra_columns["Email Address"] == "alice@univ.edu"
+    assert s0.extra_columns["Section"] == "A"
+    assert s0.extra_columns["Remarks"] == "Submitted early"
+    assert len(s0.extra_columns) == 8
+
+    s1 = parsed.students[1]
+    assert s1.image_name == "bob/web-scraper:latest"
+    assert s1.extra_columns["Section"] == "B"
+
+
+def test_parse_headerless_excel_auto_infers_columns():
+    from app.services.roster_parser import parse_roster_with_metadata
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["CB.SC.U4CYS23001", "Akash Varunn D", "akashdvnn/ipfs-lab:latest", "Batch-1"])
+    ws.append(["CB.SC.U4CYS23002", "Anagha B", "https://hub.docker.com/r/4n4gh4/mt_di_ipfs", "Batch-2"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    parsed = parse_roster_with_metadata(buf.getvalue(), "no_headers.xlsx")
+    assert len(parsed.columns) == 4
+    assert len(parsed.students) == 2
+    assert parsed.students[0].roll_number == "CB.SC.U4CYS23001"
+    assert parsed.students[0].name == "Akash Varunn D"
+    assert parsed.students[0].image_name == "akashdvnn/ipfs-lab:latest"
+    assert parsed.students[0].extra_columns["Column 4"] == "Batch-1"
+    assert parsed.students[1].image_name == "4n4gh4/mt_di_ipfs:latest"
+
+
+def test_parse_unlabeled_docker_column_with_content_fallback():
+    from app.services.roster_parser import parse_roster_with_metadata
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Sl.No", "Student", "Col_X", "Notes"])
+    ws.append(["CS-01", "John Doe", "johndoe/my-app:1.0", "First attempt"])
+    ws.append(["CS-02", "Jane Roe", "janeroe/my-app", "Second attempt"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    parsed = parse_roster_with_metadata(buf.getvalue(), "weird_headers.xlsx")
+    assert len(parsed.columns) == 4
+    assert len(parsed.students) == 2
+    assert parsed.students[0].image_name == "johndoe/my-app:1.0"
+    assert parsed.students[1].image_name == "janeroe/my-app"
+    assert parsed.students[0].extra_columns["Notes"] == "First attempt"

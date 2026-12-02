@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 
 from ...core.exceptions import RosterValidationError
 from ...models.roster import RosterUploadResponse
-from ...services.roster_parser import parse_roster_file
+from ...services.roster_parser import parse_roster_with_metadata
 from ...services.job_coordinator import coordinator
 
 
@@ -26,20 +26,28 @@ async def upload_roster(file: UploadFile = File(...)):
 
     try:
         contents = await file.read()
-        students = parse_roster_file(contents, filename)
+        parsed = parse_roster_with_metadata(contents, filename)
     except RosterValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to process roster: {str(e)}")
 
     roster_id = str(uuid.uuid4())
-    coordinator.store_roster(roster_id, filename, students)
+    coordinator.store_roster(
+        roster_id,
+        filename,
+        parsed.students,
+        columns=parsed.columns,
+        column_mapping=parsed.column_mapping
+    )
 
     return RosterUploadResponse(
         roster_id=roster_id,
         filename=filename,
-        student_count=len(students),
-        students=students,
+        student_count=len(parsed.students),
+        columns=parsed.columns,
+        column_mapping=parsed.column_mapping,
+        students=parsed.students,
         uploaded_at=datetime.now(timezone.utc).isoformat()
     )
 

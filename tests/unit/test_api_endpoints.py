@@ -185,3 +185,54 @@ def test_rubric_partial_scoring_and_excel_report_with_commands():
     assert "ipfs daemon" in str(logs_ws["D2"].value)
     assert "$ ipfs version" in str(logs_ws["E2"].value)
     assert "Daemon is ready" in str(logs_ws["G2"].value)
+
+
+def test_out_of_format_excel_full_pipeline_preserves_all_columns():
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Banner Row - Ignore"])
+    ws.append(["Roll No", "Student", "Section", "Docker Submission URL", "Advisor"])
+    ws.append(["23CYS010", "Alice", "CSE-A", "library/alpine:latest", "Dr. Rao"])
+    ws.append(["23CYS011", "Bob", "CSE-B", "", "Dr. Nair"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    files = {"file": ("custom_sheet.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    up_res = client.post("/api/roster/upload", files=files)
+    assert up_res.status_code == 200
+    up_data = up_res.json()
+    assert up_data["columns"] == ["Roll No", "Student", "Section", "Docker Submission URL", "Advisor"]
+    assert up_data["student_count"] == 2
+    roster_id = up_data["roster_id"]
+
+    eval_res = client.post("/api/evaluate/validate-only", json={
+        "roster_id": roster_id,
+        "assignment_type": "ipfs",
+        "run_container_tests": False
+    })
+    assert eval_res.status_code == 200
+    job_id = eval_res.json()["job_id"]
+
+    import time
+    st_data = {}
+    for _ in range(20):
+        st_res = client.get(f"/api/jobs/{job_id}/status")
+        assert st_res.status_code == 200
+        st_data = st_res.json()
+        if st_data["status"] == "COMPLETED":
+            break
+        time.sleep(0.2)
+
+    assert st_data["source_columns"] == ["Roll No", "Student", "Section", "Docker Submission URL", "Advisor"]
+    assert st_data["results"][0]["extra_columns"]["Section"] == "CSE-A"
+    assert st_data["results"][0]["extra_columns"]["Advisor"] == "Dr. Rao"
+    assert st_data["results"][1]["extra_columns"]["Section"] == "CSE-B"
+
+    rep_res = client.get(f"/api/reports/{job_id}/download")
+    assert rep_res.status_code == 200
+    rep_wb = openpyxl.load_workbook(io.BytesIO(rep_res.content))
+    det_ws = rep_wb["Detailed Results"]
+    headers = [cell.value for cell in det_ws[1]]
+    assert "Excel: Section" in headers
+    assert "Excel: Advisor" in headers
+    assert "Excel: Docker Submission URL" in headers
