@@ -70,6 +70,13 @@ def _stringify_cell(val: Any) -> str:
     return str(val).strip()
 
 
+_HEADER_SLASH_WORDS = {
+    'image', 'repo', 'repository', 'user', 'username', 'docker', 'hub',
+    'name', 'roll', 'id', 'tag', 'url', 'link', 'profile', 'account',
+    'reg', 'regno', 'rollno', 'submission', 'handle', 'github'
+}
+
+
 def _looks_like_data_value(raw_val: Any) -> bool:
     s = _stringify_cell(raw_val)
     if not s:
@@ -77,7 +84,18 @@ def _looks_like_data_value(raw_val: Any) -> bool:
     sl = s.lower()
     if sl.startswith(('http://', 'https://')) or 'hub.docker.com' in sl:
         return True
-    if _DOCKER_PULL_RE.match(s) or _IMAGE_REF_RE.match(sl) or _EMAIL_RE.match(s) or _ROLL_VALUE_RE.match(s):
+    if _DOCKER_PULL_RE.match(s) or _EMAIL_RE.match(s):
+        return True
+    if _IMAGE_REF_RE.match(sl):
+        # Do not treat header labels like "Image/Repo" or "User/Handle" as data rows
+        parts = re.split(r'[/:]', sl)
+        if all(p in _HEADER_SLASH_WORDS for p in parts if p):
+            return False
+        return True
+    if _ROLL_VALUE_RE.match(s):
+        # Short header labels like "Col1" or "ID1" shouldn't block a row if other cells are headers
+        if re.match(r'^(col|column|id|roll|field|part|q|task)[_-]?\d+$', sl):
+            return False
         return True
     return False
 
@@ -101,9 +119,9 @@ def _classify_header(norm: str, raw_val: Any = None) -> Optional[str]:
     # Tier 2 substring heuristics for out-of-format / verbose headers (e.g. Google Forms exports)
     if any(k in norm for k in ('roll', 'reg_no', 'register_no', 'registration', 'student_id', 'usn', 'matric')):
         return 'roll'
-    if any(k in norm for k in ('username', 'user_name', 'docker_user', 'docker_profile', 'hub_user', 'handle')):
+    if any(k in norm for k in ('username', 'user_name', 'docker_user', 'docker_profile', 'hub_user', 'hub_id', 'user_id', 'uname', 'uid', 'handle', 'account')):
         return 'username'
-    if any(k in norm for k in ('image', 'docker', 'repo', 'container', 'hub_link', 'hub_url', 'pull')):
+    if any(k in norm for k in ('image', 'docker', 'repo', 'container', 'hub_link', 'hub_url', 'pull', 'submission', 'link', 'url')):
         return 'image'
     if 'tag' in norm and 'stage' not in norm and 'timestamp' not in norm:
         return 'tag'
@@ -158,8 +176,16 @@ def _extract_docker_ref(raw_val: str, preferred_role: str = 'image') -> Tuple[Op
     if m_user:
         return None, m_user.group(1)
 
-    # Strip any trailing/inline whitespace tokens if someone wrote notes after image
-    first_token = val.split()[0] if ' ' in val else val
+    # Strip any trailing/inline whitespace tokens if someone wrote notes after/before image
+    tokens = val.split()
+    if len(tokens) > 1:
+        for tok in tokens:
+            if _IMAGE_REF_RE.match(tok.lower()):
+                user_part = tok.split('/')[0] if '/' in tok else None
+                return tok, user_part
+        first_token = tokens[0]
+    else:
+        first_token = val
 
     if preferred_role == 'username':
         handle = first_token.lstrip('@').strip('/')
@@ -322,10 +348,17 @@ def _parse_sheet_rows(rows: List[Tuple[Any, ...]], max_students: int) -> RosterP
             col_map = _infer_columns_from_content(data_rows, max_cols, {})
             all_headers = _build_unique_headers(None, max_cols)
         else:
-            # Treat first non-empty row as header and infer from remaining rows
-            first_idx = rows.index(first_row)
+            # Skip single-cell title banners at the top and locate the actual table header row
+            candidate_row = first_row
+            for cand in non_empty_rows[:15]:
+                non_blank_cnt = sum(1 for c in cand if _stringify_cell(c) != "")
+                if non_blank_cnt >= min(2, max_cols):
+                    candidate_row = cand
+                    break
+
+            first_idx = rows.index(candidate_row)
             header_row_map: Dict[str, int] = {}
-            for col_i, cell in enumerate(first_row):
+            for col_i, cell in enumerate(candidate_row):
                 role = _classify_header(_normalize_header(cell), cell)
                 if role and role not in header_row_map:
                     header_row_map[role] = col_i
@@ -333,9 +366,7 @@ def _parse_sheet_rows(rows: List[Tuple[Any, ...]], max_students: int) -> RosterP
             col_map = _infer_columns_from_content(data_rows, max_cols, header_row_map)
             if 'image' in col_map or 'username' in col_map:
                 header_idx = first_idx
-                all_headers = _build_unique_headers(first_row, max_cols)
-            else:
-                all_headers = _build_unique_headers(first_row, max_cols)
+            all_headers = _build_unique_headers(candidate_row, max_cols)
     else:
         data_rows = [r for r in rows[header_idx + 1:] if r and any(_stringify_cell(c) != "" for c in r)]
         col_map = _infer_columns_from_content(data_rows, max_cols, col_map)
@@ -344,7 +375,7 @@ def _parse_sheet_rows(rows: List[Tuple[Any, ...]], max_students: int) -> RosterP
     # Require at least an image or username column (either from header or Docker content inference)
     if 'image' not in col_map and 'username' not in col_map:
         raise RosterValidationError(
-            "Could not detect required columns. Please provide columns for Roll Number and Docker Image (or Docker Username)."
+            f"Could not detect required columns. Please provide columns for Roll Number and Docker Image (or Docker Username). Detected columns: {all_headers}"
         )
 
     column_mapping: Dict[str, Optional[str]] = {
@@ -459,6 +490,8 @@ def parse_roster_with_metadata(upload_bytes: bytes, filename: str) -> RosterPars
     try:
         for s_name in sheet_names:
             ws = wb[s_name]
+            if hasattr(ws, "reset_dimensions"):
+                ws.reset_dimensions()
             rows = list(ws.iter_rows(values_only=True))
             if not rows or all(not r or all(_stringify_cell(c) == "" for c in r) for r in rows):
                 continue

@@ -206,3 +206,23 @@ def test_parse_unlabeled_docker_column_with_content_fallback():
     assert parsed.students[0].image_name == "johndoe/my-app:1.0"
     assert parsed.students[1].image_name == "janeroe/my-app"
     assert parsed.students[0].extra_columns["Notes"] == "First attempt"
+
+
+def test_parse_slash_header_and_hub_id_with_banner():
+    from app.services.roster_parser import parse_roster_with_metadata
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Class Docker Submissions"])
+    ws.append(["ID1", "Student", "Image/Repo", "Extra"])
+    ws.append(["23001", "Alice", "alice/ipfs:v1", "OK"])
+    ws.append(["23002", "Bob", "Note: bob/ipfs:v2", "Done"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    parsed = parse_roster_with_metadata(buf.getvalue(), "slash_header.xlsx")
+    assert parsed.columns == ["ID1", "Student", "Image/Repo", "Extra"]
+    assert len(parsed.students) == 2
+    assert parsed.students[0].image_name == "alice/ipfs:v1"
+    assert parsed.students[1].image_name == "bob/ipfs:v2"
+    assert parsed.students[1].extra_columns["Extra"] == "Done"
