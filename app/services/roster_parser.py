@@ -11,7 +11,12 @@ from ..core.config import get_settings
 ROLL_ALIASES = {
     'roll', 'roll_no', 'roll_number', 'register_number', 'reg_number',
     'reg_no', 'student_id', 'id', 'rollno', 'registration_number',
-    'usn', 'matric_no', 'matric_number', 'regd_no', 'enrolment_no', 'enrollment_no'
+    'usn', 'matric_no', 'matric_number', 'regd_no', 'enrolment_no', 'enrollment_no',
+    's_no', 'sno', 'sl_no', 'slno', 'sr_no', 'srno', 'serial_no', 'serial_number'
+}
+
+_SERIAL_FALLBACK_ALIASES = {
+    's_no', 'sno', 'sl_no', 'slno', 'sr_no', 'srno', 'serial_no', 'serial_number', 'id'
 }
 
 NAME_ALIASES = {
@@ -119,12 +124,12 @@ def _classify_header(norm: str, raw_val: Any = None) -> Optional[str]:
     # Tier 2 substring heuristics for out-of-format / verbose headers (e.g. Google Forms exports)
     if any(k in norm for k in ('roll', 'reg_no', 'register_no', 'registration', 'student_id', 'usn', 'matric')):
         return 'roll'
+    if 'tag' in norm and 'stage' not in norm and 'timestamp' not in norm:
+        return 'tag'
     if any(k in norm for k in ('username', 'user_name', 'docker_user', 'docker_profile', 'hub_user', 'hub_id', 'user_id', 'uname', 'uid', 'handle', 'account')):
         return 'username'
     if any(k in norm for k in ('image', 'docker', 'repo', 'container', 'hub_link', 'hub_url', 'pull', 'submission', 'link', 'url')):
         return 'image'
-    if 'tag' in norm and 'stage' not in norm and 'timestamp' not in norm:
-        return 'tag'
     if 'name' in norm and not any(bad in norm for bad in ('user', 'image', 'repo', 'file', 'host', 'sheet')):
         return 'name'
 
@@ -150,7 +155,7 @@ def _extract_docker_ref(raw_val: str, preferred_role: str = 'image') -> Tuple[Op
     if m_pull:
         ref = m_pull.group(1).strip()
         if '/' not in ref and ':' not in ref:
-            return f"library/{ref}:latest", None
+            return f"library/{ref}", None
         return ref, None
 
     # 2. Docker Hub layers URL
@@ -159,17 +164,17 @@ def _extract_docker_ref(raw_val: str, preferred_role: str = 'image') -> Tuple[Op
         user, repo, tag = m_layers.group(1), m_layers.group(2), m_layers.group(3)
         return f"{user}/{repo}:{tag}", user
 
-    # 3. Docker Hub /r/user/repo URL
+    # 3. Docker Hub /r/user/repo URL (leave tagless so Tag col or Docker Hub latest-tag fallback resolves it)
     m_repo = _HUB_REPO_URL_RE.search(val)
     if m_repo:
         user, repo = m_repo.group(1), m_repo.group(2)
-        return f"{user}/{repo}:latest", user
+        return f"{user}/{repo}", user
 
     # 4. Docker Hub official /_/repo URL
     m_off = _HUB_OFFICIAL_URL_RE.search(val)
     if m_off:
         repo = m_off.group(1)
-        return f"library/{repo}:latest", None
+        return f"library/{repo}", None
 
     # 5. Docker Hub /u/user URL
     m_user = _HUB_USER_URL_RE.search(val)
@@ -314,9 +319,21 @@ def _parse_sheet_rows(rows: List[Tuple[Any, ...]], max_students: int) -> RosterP
         if any(_looks_like_data_value(c) for c in row):
             continue
         cur_map: Dict[str, int] = {}
+        cur_image_cols: List[int] = []
         for col_i, cell in enumerate(row):
-            role = _classify_header(_normalize_header(cell), cell)
-            if role and role not in cur_map:
+            norm = _normalize_header(cell)
+            role = _classify_header(norm, cell)
+            if not role:
+                continue
+            if role == 'image':
+                cur_image_cols.append(col_i)
+                # Prefer URL/link columns over plain repo-name columns when multiple image columns exist
+                if 'image' not in cur_map or any(k in norm for k in ('url', 'link', 'pull')):
+                    cur_map['image'] = col_i
+            elif role == 'roll':
+                if 'roll' not in cur_map or _normalize_header(row[cur_map['roll']]) in _SERIAL_FALLBACK_ALIASES:
+                    cur_map['roll'] = col_i
+            elif role not in cur_map:
                 cur_map[role] = col_i
 
         # Score header candidate: prioritize having image/username + roll + name
@@ -372,6 +389,14 @@ def _parse_sheet_rows(rows: List[Tuple[Any, ...]], max_students: int) -> RosterP
         col_map = _infer_columns_from_content(data_rows, max_cols, col_map)
         all_headers = _build_unique_headers(rows[header_idx], max_cols)
 
+    # Collect all image-like columns (e.g. both 'Docker Repository Name' and 'Docker Hub Repository URL')
+    image_cols: List[int] = []
+    if 'image' in col_map:
+        image_cols.append(col_map['image'])
+    for col_i, h in enumerate(all_headers):
+        if _classify_header(_normalize_header(h)) == 'image' and col_i not in image_cols:
+            image_cols.append(col_i)
+
     # Require at least an image or username column (either from header or Docker content inference)
     if 'image' not in col_map and 'username' not in col_map:
         raise RosterValidationError(
@@ -410,10 +435,20 @@ def _parse_sheet_rows(rows: List[Tuple[Any, ...]], max_students: int) -> RosterP
         if roll_str and _normalize_header(roll_str) in ROLL_ALIASES:
             continue
 
-        img_from_img_col, user_from_img_col = (
-            _extract_docker_ref(_stringify_cell(image_raw), preferred_role='image')
-            if _stringify_cell(image_raw) else (None, None)
-        )
+        # Extract image/username from all image columns, preferring full <user>/<repo> or URL over bare repo name
+        img_from_img_col: Optional[str] = None
+        user_from_img_col: Optional[str] = None
+        for img_c in image_cols:
+            raw_cell = _stringify_cell(row[img_c]) if img_c < len(row) else ""
+            if not raw_cell:
+                continue
+            cand_img, cand_user = _extract_docker_ref(raw_cell, preferred_role='image')
+            if cand_img:
+                # Prefer full namespace/repo over bare repo token
+                if img_from_img_col is None or ('/' in cand_img and '/' not in img_from_img_col):
+                    img_from_img_col = cand_img
+                    user_from_img_col = cand_user
+
         img_from_user_col, user_from_user_col = (
             _extract_docker_ref(_stringify_cell(username_raw), preferred_role='username')
             if _stringify_cell(username_raw) else (None, None)
@@ -421,6 +456,11 @@ def _parse_sheet_rows(rows: List[Tuple[Any, ...]], max_students: int) -> RosterP
 
         image_str = img_from_img_col or img_from_user_col
         username_str = user_from_user_col or user_from_img_col
+
+        # Combine Docker Hub Username + bare Repository Name (e.g. 'adithyans636' + 'midtermeval' -> 'adithyans636/midtermeval')
+        if image_str and '/' not in image_str and user_from_user_col:
+            image_str = f"{user_from_user_col}/{image_str}"
+            username_str = user_from_user_col
 
         # Combine separate Tag column if image lacks explicit tag
         if image_str and tag_str and ':' not in image_str.split('/')[-1]:

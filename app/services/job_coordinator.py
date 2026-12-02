@@ -219,6 +219,7 @@ class JobCoordinator:
         async def check_hub(idx: int, student: Student):
             target_image = student.image_name
 
+            resolved_from_profile = False
             # Automatically resolve repository from Docker Hub username if image_name not given
             if not target_image and student.docker_username:
                 resolved_img, resolve_err = await self.hub_client.find_image_for_assignment(
@@ -228,6 +229,7 @@ class JobCoordinator:
                 )
                 if resolved_img:
                     target_image = resolved_img
+                    resolved_from_profile = True
                     student.image_name = resolved_img
                     job.results[idx].image_name = resolved_img
                     job.results[idx].resolved_repo = resolved_img
@@ -259,7 +261,11 @@ class JobCoordinator:
                 )
                 return
 
-            hub_meta = await self.hub_client.get_tag_metadata(target_image, deadline=deadline)
+            hub_meta = await self.hub_client.get_tag_metadata(
+                target_image,
+                deadline=deadline,
+                allow_tag_fallback=True if (resolved_from_profile or ':' not in target_image.split('/')[-1]) else False
+            )
             # If bare single-token image wasn't an official library image, try resolving it as a Docker Hub username
             if not hub_meta.exists and student.docker_username and '/' not in target_image and ':' not in target_image:
                 resolved_img, _ = await self.hub_client.find_image_for_assignment(
@@ -272,7 +278,15 @@ class JobCoordinator:
                     student.image_name = resolved_img
                     job.results[idx].image_name = resolved_img
                     job.results[idx].resolved_repo = resolved_img
-                    hub_meta = await self.hub_client.get_tag_metadata(target_image, deadline=deadline)
+                    hub_meta = await self.hub_client.get_tag_metadata(
+                        target_image, deadline=deadline, allow_tag_fallback=True
+                    )
+
+            # Sync exact resolved tag (e.g. 'adithyans636/midtermeval:v1.2') so Stage 2 pulls the real tag
+            if hub_meta.exists:
+                exact_ref = f"{hub_meta.namespace}/{hub_meta.repository}:{hub_meta.tag}"
+                student.image_name = exact_ref
+                job.results[idx].image_name = exact_ref
 
             job.results[idx].hub_metadata = hub_meta
             if not hub_meta.exists:

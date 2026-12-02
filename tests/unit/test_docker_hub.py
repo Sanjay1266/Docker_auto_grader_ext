@@ -137,3 +137,27 @@ async def test_find_image_for_assignment():
         img, err = await hub_client.find_image_for_assignment("testuser", "database")
         assert img is None
         assert "No repository matching" in err
+
+
+@pytest.mark.asyncio
+async def test_docker_hub_tagless_fallback_resolves_latest_tag():
+    async def mock_handler(request: httpx.Request):
+        url_str = str(request.url)
+        if url_str.endswith("/tags/latest"):
+            return httpx.Response(404, json={"detail": "Tag not found"})
+        if "/tags/" in url_str:
+            return httpx.Response(200, json={
+                "results": [
+                    {"name": "v1", "last_updated": "2026-10-01T10:00:00Z", "full_size": 1000},
+                    {"name": "v1.2", "last_updated": "2026-10-05T12:00:00Z", "full_size": 1200, "digest": "sha256:v12"},
+                ]
+            })
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(mock_handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        hub_client = DockerHubClient(client=client)
+        meta = await hub_client.get_tag_metadata("adithyans636/midtermeval")
+        assert meta.exists is True
+        assert meta.tag == "v1.2"
+        assert meta.digest == "sha256:v12"

@@ -106,18 +106,91 @@ class DockerHubClient:
     async def get_tag_metadata(
         self,
         image_str: str,
-        deadline: Optional[str] = None
+        deadline: Optional[str] = None,
+        allow_tag_fallback: Optional[bool] = None
     ) -> DockerHubTagMetadata:
+        cleaned = image_str.strip().strip("'\"")
+        parts = cleaned.split('/')
+        if len(parts) > 2 and ('.' in parts[0] or ':' in parts[0] or parts[0] == 'localhost'):
+            cleaned = '/'.join(parts[1:])
+        has_explicit_tag = ':' in cleaned
+        use_fallback = (not has_explicit_tag) if allow_tag_fallback is None else allow_tag_fallback
+
         namespace, repo, tag = parse_image_string(image_str)
         url = f"https://hub.docker.com/v2/repositories/{namespace}/{repo}/tags/{tag}"
 
         async with self.semaphore:
             # If client was injected (e.g. In unit tests), use it; otherwise create temporary client
             if self.client:
-                return await self._fetch_tag(self.client, namespace, repo, tag, url, deadline)
+                return await self._fetch_tag(self.client, namespace, repo, tag, url, deadline, use_fallback)
             else:
                 async with httpx.AsyncClient(timeout=15.0) as client:
-                    return await self._fetch_tag(client, namespace, repo, tag, url, deadline)
+                    return await self._fetch_tag(client, namespace, repo, tag, url, deadline, use_fallback)
+
+    def _build_metadata_from_tag_obj(
+        self,
+        namespace: str,
+        repo: str,
+        tag: str,
+        data: dict,
+        deadline: Optional[str]
+    ) -> DockerHubTagMetadata:
+        last_pushed = data.get("last_updated") or data.get("tag_last_pushed")
+        digest = data.get("digest")
+        size = data.get("full_size")
+        images = data.get("images") or []
+        if images and isinstance(images, list):
+            if not digest:
+                digest = images[0].get("digest")
+            if not last_pushed:
+                last_pushed = images[0].get("last_pushed")
+            if not size:
+                size = images[0].get("size")
+
+        is_late, lateness_mins = calculate_lateness(last_pushed, deadline, self.display_tz)
+        return DockerHubTagMetadata(
+            namespace=namespace,
+            repository=repo,
+            tag=tag,
+            exists=True,
+            digest=digest,
+            size_bytes=size,
+            last_pushed=last_pushed,
+            is_late=is_late,
+            lateness_minutes=lateness_mins,
+            error=None
+        )
+
+    async def _fetch_latest_available_tag(
+        self,
+        client: httpx.AsyncClient,
+        namespace: str,
+        repo: str,
+        deadline: Optional[str]
+    ) -> Optional[DockerHubTagMetadata]:
+        """
+        When no explicit tag was provided and ':latest' does not exist (e.g. repos using 'v1.2' or 'v1'),
+        fetch the tag list and pick the most recently pushed tag.
+        """
+        list_url = f"https://hub.docker.com/v2/repositories/{namespace}/{repo}/tags/?page_size=25"
+        try:
+            resp = await client.get(list_url)
+            if resp.status_code != 200:
+                return None
+            results = resp.json().get("results") or []
+            if not results:
+                return None
+
+            # Sort newest last_updated / tag_last_pushed first
+            results.sort(
+                key=lambda t: (t.get("last_updated") or t.get("tag_last_pushed") or ""),
+                reverse=True
+            )
+            chosen = results[0]
+            chosen_tag = chosen.get("name") or "latest"
+            return self._build_metadata_from_tag_obj(namespace, repo, chosen_tag, chosen, deadline)
+        except Exception:
+            return None
 
     async def _fetch_tag(
         self,
@@ -126,7 +199,8 @@ class DockerHubClient:
         repo: str,
         tag: str,
         url: str,
-        deadline: Optional[str]
+        deadline: Optional[str],
+        allow_tag_fallback: bool = False
     ) -> DockerHubTagMetadata:
         max_retries = 3
         backoff = 1.0
@@ -135,37 +209,17 @@ class DockerHubClient:
             try:
                 response = await client.get(url)
                 if response.status_code == 200:
-                    data = response.json()
-                    last_pushed = data.get("last_updated") or data.get("tag_last_pushed")
-                    
-                    # Extract digest and size
-                    digest = data.get("digest")
-                    size = data.get("full_size")
-                    images = data.get("images") or []
-                    if images and isinstance(images, list):
-                        if not digest:
-                            digest = images[0].get("digest")
-                        if not last_pushed:
-                            last_pushed = images[0].get("last_pushed")
-                        if not size:
-                            size = images[0].get("size")
-
-                    is_late, lateness_mins = calculate_lateness(last_pushed, deadline, self.display_tz)
-
-                    return DockerHubTagMetadata(
-                        namespace=namespace,
-                        repository=repo,
-                        tag=tag,
-                        exists=True,
-                        digest=digest,
-                        size_bytes=size,
-                        last_pushed=last_pushed,
-                        is_late=is_late,
-                        lateness_minutes=lateness_mins,
-                        error=None
+                    return self._build_metadata_from_tag_obj(
+                        namespace, repo, tag, response.json(), deadline
                     )
 
                 elif response.status_code == 404:
+                    if allow_tag_fallback:
+                        fallback_meta = await self._fetch_latest_available_tag(
+                            client, namespace, repo, deadline
+                        )
+                        if fallback_meta:
+                            return fallback_meta
                     return DockerHubTagMetadata(
                         namespace=namespace,
                         repository=repo,

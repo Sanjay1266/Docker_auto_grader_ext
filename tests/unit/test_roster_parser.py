@@ -158,7 +158,7 @@ def test_parse_out_of_format_excel_preserves_all_columns():
     s0 = parsed.students[0]
     assert s0.roll_number == "23CYS001"
     assert s0.name == "Alice Walker"
-    assert s0.image_name == "alice/ipfs-node:latest"
+    assert s0.image_name == "alice/ipfs-node:v2"
     assert s0.extra_columns["Email Address"] == "alice@univ.edu"
     assert s0.extra_columns["Section"] == "A"
     assert s0.extra_columns["Remarks"] == "Submitted early"
@@ -186,7 +186,7 @@ def test_parse_headerless_excel_auto_infers_columns():
     assert parsed.students[0].name == "Akash Varunn D"
     assert parsed.students[0].image_name == "akashdvnn/ipfs-lab:latest"
     assert parsed.students[0].extra_columns["Column 4"] == "Batch-1"
-    assert parsed.students[1].image_name == "4n4gh4/mt_di_ipfs:latest"
+    assert parsed.students[1].image_name == "4n4gh4/mt_di_ipfs"
 
 
 def test_parse_unlabeled_docker_column_with_content_fallback():
@@ -226,3 +226,21 @@ def test_parse_slash_header_and_hub_id_with_banner():
     assert parsed.students[0].image_name == "alice/ipfs:v1"
     assert parsed.students[1].image_name == "bob/ipfs:v2"
     assert parsed.students[1].extra_columns["Extra"] == "Done"
+
+
+def test_parse_real_midterm_repositories_file():
+    import os
+    from app.services.roster_parser import parse_roster_with_metadata
+
+    if os.path.exists("midterm_docker_repositories.xlsx"):
+        with open("midterm_docker_repositories.xlsx", "rb") as f:
+            content = f.read()
+        parsed = parse_roster_with_metadata(content, "midterm_docker_repositories.xlsx")
+        assert parsed.columns == ["S no", "Docker Hub Username", "Docker Repository Name", "Docker Hub Repository URL"]
+        assert len(parsed.students) == 30
+        assert parsed.students[0].roll_number == "1"
+        assert parsed.students[0].docker_username == "adithyans636"
+        assert parsed.students[0].image_name == "adithyans636/midtermeval"
+        assert parsed.students[0].extra_columns["Docker Hub Repository URL"] == "https://hub.docker.com/r/adithyans636/midtermeval"
+        assert parsed.students[9].image_name == "vettrivelganappathi/midtermlab_v1.2"
+        assert parsed.students[10].image_name == "vettrivelganappathi/midtermlab_v1"
